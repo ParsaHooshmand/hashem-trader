@@ -30,7 +30,12 @@ API_SECRET = 'YOUR_API_SECRET_HERE'
 
 # Risk Management Settings
 MAX_POSITION_SIZE_PERCENT = 0.1 # Maximum 10% of capital per trade
-STOP_LOSS_PERCENT = 0.02 # 2% stop loss
-TAKE_PROFIT_PERCENT = 0.05 # 5% take profit
+# STOP_LOSS_PERCENT = 0.02 # 2% stop loss -- This was an example, can be removed or kept if used differently
+# TAKE_PROFIT_PERCENT = 0.05 # 5% take profit -- This was an example
+
+# Capital Management Settings
+RISK_PER_TRADE_PERCENT = 0.01  # Risk 1% of current cash equity per trade
+DEFAULT_RISK_REWARD_RATIO = 2.0  # Desired risk-reward ratio (e.g., 2.0 means TP is 2x risk distance from entry)
+MIN_STOP_LOSS_PERCENTAGE = 0.005 # Minimum 0.5% stop loss from entry price, as a fallback if candle-based SL is too tight or invalid
 
 print("config.py loaded: All configuration variables are set.")

@@ -1,6 +1,7 @@
 from bot.core import TradingBot
 from bot.data_handler import DataHandler
-from bot.strategies.simple_strategy import SimpleStrategy
+# from bot.strategies.simple_strategy import SimpleStrategy # Commented out
+from bot.strategies.heikin_ashi_strategy import HeikinAshiTrendStrategy # New Strategy
 from bot.order_manager import OrderManager # Use the new OrderManager
 import config # Use the new config.py
 
@@ -22,7 +23,9 @@ if __name__ == '__main__':
     data_handler = DataHandler()
 
     # 3. Initialize Strategy
-    simple_strategy = SimpleStrategy()
+    # simple_strategy = SimpleStrategy() # Old
+    strategy = HeikinAshiTrendStrategy() # New
+    print(f"Using strategy: {type(strategy).__name__}")
 
     # 4. Initialize Order Manager
     # order_manager = PlaceholderOrderManager() # Old placeholder
@@ -36,8 +39,9 @@ if __name__ == '__main__':
     bot = TradingBot(
         config=config, # Pass the imported config module
         data_handler=data_handler,
-        strategy=simple_strategy,
-        order_manager=order_manager
+        strategy=strategy, # Use the new strategy instance
+        order_manager=order_manager,
+        data_mode="heikin_ashi"  # Specify Heikin Ashi data mode
     )
 
     print("\nStarting trading bot...")
