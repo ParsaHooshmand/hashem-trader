@@ -44,10 +44,39 @@ if __name__ == '__main__':
         data_mode="heikin_ashi"  # Specify Heikin Ashi data mode
     )
 
-    print("\nStarting trading bot...")
+    print("\n--- Starting Live/Simulated Trading Bot ---")
     try:
-        bot.start()  # This will call the placeholder start method in TradingBot
+        # bot.start()  # This will run the live/simulated bot
+        print("Live/Simulated bot run is commented out to focus on backtesting.")
     except Exception as e:
         print(f"An error occurred during bot operation: {e}")
     finally:
-        print("\nTrading bot finished or encountered an error.")
+        print("\nLive/Simulated bot run finished or was skipped.")
+
+    # --- Running Backtest ---
+    print("\n--- Running Backtest ---")
+    # Ensure necessary imports for Backtester are here or at the top
+    from bot.backtester import Backtester
+    from bot.strategies.heikin_ashi_strategy import HeikinAshiTrendStrategy # Already imported for live bot
+
+    # Ensure SIMULATED_SYMBOLS[0] in config is appropriate for the historical data
+    # e.g., if historical_data.csv is for BTC/USD, config.SIMULATED_SYMBOLS[0] should reflect that
+    # For now, we assume config.SIMULATED_SYMBOLS[0] is the target symbol for backtest.
+
+    # Check if historical data file exists before attempting to run backtester
+    import os
+    historical_data_file = 'data/historical_data.csv' # Path relative to trading_bot directory
+
+    if os.path.exists(historical_data_file):
+        backtester = Backtester(
+            strategy_class=HeikinAshiTrendStrategy, # Or any other strategy class
+            config=config, # Pass the main config object
+            initial_capital=config.INITIAL_CAPITAL,
+            historical_data_path=historical_data_file,
+            strategy_data_mode='heikin_ashi' # Or 'standard' depending on strategy needs
+        )
+        backtester.run()
+    else:
+        print(f"Historical data file not found at {historical_data_file}. Skipping backtest.")
+
+    print("\n--- All Operations Finished ---")
