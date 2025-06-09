@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>داشبورد ربات تریدر</title>
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+        <a class="navbar-brand" href="{{ url_for('index') }}">ربات تریدر</a>
+        <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navbarNav">
+            <ul class="navbar-nav">
+                <li class="nav-item active">
+                    <a class="nav-link" href="{{ url_for('index') }}">داشبورد <span class="sr-only">(current)</span></a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link" href="{{ url_for('config_page') }}">تنظیمات</a>
+                </li>
+            </ul>
+        </div>
+    </nav>
+
+    <div class="container mt-4">
+        <!-- Row 1: Bot Control & Status -->
+        <div class="row mb-4">
+            <div class="col-md-6">
+                <h2>کنترل ربات</h2>
+                <button id="startButton" class="btn btn-success mr-2">شروع ربات</button>
+                <button id="stopButton" class="btn btn-danger mr-2">توقف ربات</button>
+                <button id="refreshDataButton" class="btn btn-info">به روز رسانی داده ها</button>
+                <p id="botControlMessage" class="mt-2"></p> <!-- For bot start/stop messages -->
+            </div>
+            <div class="col-md-6">
+                <h2>وضعیت ربات</h2>
+                <p id="botStatusText" class="status-text">بارگذاری...</p>
+            </div>
+        </div>
+
+        <!-- Row 2: Portfolio Overview -->
+        <div class="row mb-4">
+            <div class="col-md-6">
+                <h2>خلاصه پرتفوی</h2>
+                <p id="cashBalanceText">سرمایه نقدی: -</p>
+                <p id="totalPortfolioValueText">ارزش کل پرتفوی: -</p>
+            </div>
+            <div class="col-md-6">
+                <h2>پوزیشن‌های باز</h2>
+                <div id="openPositionsArea" class="data-area table-responsive">
+                    <p>بدون پوزیشن باز.</p>
+                    <!-- Table will be injected here by JS -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Row 3: Chart Area -->
+        <div class="row mb-4">
+            <div class="col-12">
+                <h2>نمودار قیمت</h2>
+                <div id="chartContainer" class="border p-3 text-center">
+                    <canvas id="priceChartCanvas"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Row 4: Trade History -->
+        <div class="row">
+            <div class="col-12">
+                <h2>تاریخچه معاملات</h2>
+                <div id="tradesHistoryArea" class="data-area table-responsive">
+                    <h5>معاملات باز</h5>
+                    <table id="openTradesTable" class="table table-sm table-striped table-hover">
+                        <thead>
+                            <tr>
+                                <th>نماد</th>
+                                <th>نوع</th>
+                                <th>مقدار</th>
+                                <th>قیمت ورود</th>
+                                <th>حد ضرر</th>
+                                <th>حد سود</th>
+                                <th>وضعیت</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <!-- Rows will be inserted by JS -->
+                        </tbody>
+                    </table>
+                    <hr>
+                    <h5>معاملات بسته شده</h5>
+                    <table id="closedTradesTable" class="table table-sm table-striped table-hover">
+                        <thead>
+                            <tr>
+                                <th>نماد</th>
+                                <th>نوع</th>
+                                <th>مقدار</th>
+                                <th>قیمت ورود</th>
+                                <th>قیمت خروج</th>
+                                <th>سود/زیان</th>
+                                <th>وضعیت</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <!-- Rows will be inserted by JS -->
+                        </tbody>
+                    </table>
+                    <p id="noTradesMessage" style="display: none;">بدون معامله ثبت شده.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <footer class="footer mt-auto py-3 bg-light text-center">
+        <div class="container">
+            <span class="text-muted">اپلیکیشن ربات تریدر نسخه 0.1</span>
+        </div>
+    </footer>
+
+    <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@popperjs/core@2.9.2/dist/umd/popper.min.js"></script>
+    <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/js/bootstrap.min.js"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

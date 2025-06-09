@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>تنظیمات ربات تریدر</title>
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+        <a class="navbar-brand" href="{{ url_for('index') }}">ربات تریدر</a>
+        <button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navbarNav">
+            <ul class="navbar-nav">
+                <li class="nav-item">
+                    <a class="nav-link" href="{{ url_for('index') }}">داشبورد</a>
+                </li>
+                <li class="nav-item active">
+                    <a class="nav-link" href="{{ url_for('config_page') }}">تنظیمات <span class="sr-only">(current)</span></a>
+                </li>
+            </ul>
+        </div>
+    </nav>
+
+    <div class="container mt-4">
+        <h2>تنظیمات ربات</h2>
+        <p>تغییرات اعمال شده در اینجا ممکن است برای اعمال کامل نیاز به راه‌اندازی مجدد ربات داشته باشند.</p>
+
+        <form id="configForm" class="mt-3">
+            <div class="form-row">
+                <div class="form-group col-md-6">
+                    <label for="configSymbols">نمادهای معاملاتی (جدا شده با کاما، مثال: BTC/USD_SIM,ETH/USD_SIM)</label>
+                    <input type="text" class="form-control" id="configSymbols" name="SIMULATED_SYMBOLS" required>
+                </div>
+                <div class="form-group col-md-6">
+                    <label for="configInitialCapital">سرمایه اولیه (برای شروع جدید ربات)</label>
+                    <input type="number" step="100" min="0" class="form-control" id="configInitialCapital" name="INITIAL_CAPITAL" required>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group col-md-6">
+                    <label for="configRiskPercent">درصد ریسک در هر معامله (مثال: 0.01 برای 1%)</label>
+                    <input type="number" step="0.001" min="0.001" max="0.1" class="form-control" id="configRiskPercent" name="RISK_PER_TRADE_PERCENT" required>
+                </div>
+                <div class="form-group col-md-6">
+                    <label for="configRiskRewardRatio">نسبت ریسک به ریوارد (مثال: 2)</label>
+                    <input type="number" step="0.1" min="0.1" class="form-control" id="configRiskRewardRatio" name="DEFAULT_RISK_REWARD_RATIO" required>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group col-md-6">
+                    <label for="configMinStopLossPercent">حداقل درصد توقف ضرر (مثال: 0.005 برای 0.5%)</label>
+                    <input type="number" step="0.0001" min="0.0001" max="0.1" class="form-control" id="configMinStopLossPercent" name="MIN_STOP_LOSS_PERCENTAGE" required>
+                </div>
+                 <div class="form-group col-md-6">
+                    <label for="configAppRequestedDataMode">حالت داده استراتژی</label>
+                    <select class="form-control" id="configAppRequestedDataMode" name="APP_REQUESTED_DATA_MODE" required>
+                        <option value="standard">استاندارد (OHLCV)</option>
+                        <option value="heikin_ashi" selected>هیکین آشی</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group col-md-6">
+                    <label for="configLogLevel">سطح لاگ</label>
+                    <select class="form-control" id="configLogLevel" name="LOG_LEVEL" required>
+                        <option value="DEBUG">اشکال زدایی (DEBUG)</option>
+                        <option value="INFO" selected>اطلاعات (INFO)</option>
+                        <option value="WARNING">هشدار (WARNING)</option>
+                        <option value="ERROR">خطا (ERROR)</option>
+                        <option value="CRITICAL">بحرانی (CRITICAL)</option>
+                    </select>
+                </div>
+                <!-- Add a placeholder for NUM_CANDLES_FOR_STRATEGY from core.py if desired -->
+                 <div class="form-group col-md-6">
+                    <label for="configNumCandles">تعداد کندل برای استراتژی (مثال: 50)</label>
+                    <input type="number" step="1" min="5" max="200" class="form-control" id="configNumCandles" name="NUM_CANDLES_FOR_STRATEGY">
+                </div>
+            </div>
+
+            <button type="submit" id="saveConfigButton" class="btn btn-primary">ذخیره تنظیمات</button>
+        </form>
+
+        <div id="configStatusMessage" class="mt-3"></div>
+    </div>
+
+    <footer class="footer mt-auto py-3 bg-light text-center">
+        <div class="container">
+            <span class="text-muted">اپلیکیشن ربات تریدر نسخه 0.1</span>
+        </div>
+    </footer>
+
+    <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>

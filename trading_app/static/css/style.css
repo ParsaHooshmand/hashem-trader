@@ -1,0 +1,108 @@
+/* trading_app/static/css/style.css */
+body {
+    font-family: 'Tahoma', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    direction: rtl;
+    background-color: #f8f9fa; /* A slightly lighter gray than before */
+    color: #343a40; /* Darker text for better readability */
+}
+
+.navbar {
+    margin-bottom: 25px;
+    box-shadow: 0 2px 4px rgba(0,0,0,.1);
+}
+
+.navbar-brand {
+    font-weight: bold;
+}
+
+.container h1, .container h2 {
+    color: #0056b3; /* A shade of blue for headings */
+    margin-top: 20px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid #eee;
+    padding-bottom: 10px;
+}
+.container h2 {
+    font-size: 1.75rem; /* Slightly smaller than h1 */
+}
+
+
+#chartContainer {
+    min-height: 350px;
+    background-color: #ffffff; /* White background for chart area */
+    border: 1px solid #dee2e6; /* Standard bootstrap border color */
+    padding: 15px;
+    border-radius: .25rem; /* Bootstrap's default border radius */
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    color: #6c757d; /* Muted text color for placeholder */
+}
+
+.status-text {
+    font-size: 1.2rem;
+    font-weight: 500;
+}
+
+.data-area {
+    background-color: #ffffff;
+    padding: 15px;
+    border: 1px solid #dee2e6;
+    border-radius: .25rem;
+    min-height: 100px; /* Ensure it has some height even when empty */
+}
+
+.data-area p:last-child {
+    margin-bottom: 0; /* Remove margin from last paragraph if it's the placeholder text */
+}
+
+/* Styling for status messages (e.g., after saving config) */
+#configStatusMessage .alert {
+    margin-top: 15px;
+}
+
+.footer {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+    background-color: #e9ecef;
+    text-align: center;
+    border-top: 1px solid #dee2e6;
+    position: relative; /* Changed from fixed to relative if content grows */
+    margin-top: 30px;
+}
+
+/* Ensure form labels are right-aligned with inputs on the same line in Bootstrap's grid */
+.form-group label {
+    margin-bottom: .5rem;
+    text-align: right;
+    display: block; /* Ensure label takes full width in its column if needed */
+}
+
+/* Adjust input direction if necessary, though Bootstrap usually handles LTR/RTL well for forms */
+input[type="text"], input[type="number"], select.form-control {
+    /* direction: ltr; */ /* Uncomment if numbers/symbols should be LTR within RTL page */
+    text-align: right; /* Align text inside input to the right for Farsi */
+}
+input[type="number"] {
+    direction: ltr; /* Numbers are typically LTR even in RTL context */
+    text-align: left; /* Align numbers to the left within the input field */
+}
+
+
+/* Table styling for future dynamic tables */
+.table th, .table td {
+    text-align: right;
+    vertical-align: middle;
+}
+.table thead th {
+    background-color: #e9ecef; /* Light grey for table header */
+    border-bottom-width: 2px;
+}
+
+/* Button spacing */
+.btn {
+    margin-left: 5px; /* Add some space between buttons */
+}
+.btn:last-child {
+    margin-left: 0;
+}

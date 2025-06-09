@@ -9,17 +9,37 @@ class TradingBot:
         # Let's ensure OrderManager is instantiated with config in main.py and this is the instance.
         self.order_manager = order_manager # This instance should already have config
         self.data_mode = data_mode  # "standard" or "heikin_ashi"
+        self.is_running = False # Initialize is_running status
+        self.thread = None      # To store the bot's execution thread
+
         print(f"TradingBot initialized with data_mode: {self.data_mode}.")
         if not hasattr(self.order_manager, 'config'):
              print("WARNING: OrderManager might not have been initialized with config.")
 
 
     def start(self):
-        print("TradingBot started.")
-        for symbol in self.config.SIMULATED_SYMBOLS:
-            print(f"\n--- Processing symbol: {symbol} ---")
+        print("TradingBot attempting to start...")
+        if self.is_running:
+            print("TradingBot is already running.")
+            return
 
-            # 1. Fetch data for the current symbol
+        self.is_running = True
+        print("TradingBot started successfully.")
+
+        while self.is_running:
+            # Check if SIMULATED_SYMBOLS is non-empty before proceeding
+            if not self.config.SIMULATED_SYMBOLS:
+                print("No symbols configured to trade. Bot is idle.")
+                import time # Use time.sleep for idle loop
+                time.sleep(10) # Sleep for a bit before checking is_running again
+                continue
+
+            for symbol in self.config.SIMULATED_SYMBOLS:
+                if not self.is_running: # Check before processing each symbol
+                    break
+                print(f"\n--- Processing symbol: {symbol} ---")
+
+                # 1. Fetch data for the current symbol
             market_data = self._fetch_data(symbol)
             if not market_data or len(market_data) == 0:
                 print(f"No market data fetched for {symbol}, skipping.")
@@ -34,25 +54,46 @@ class TradingBot:
             # 2. Check and trigger SL/TP for any open trades for *this symbol* or *all symbols*
             # OrderManager's check_and_trigger_sl_tp needs a dict of current prices
             current_prices_for_sl_tp_check = {symbol: current_price}
-            # Potentially, one could fetch latest prices for ALL open trade symbols here if they differ from current `symbol`
-            self.order_manager.check_and_trigger_sl_tp(current_prices_for_sl_tp_check)
+                # Potentially, one could fetch latest prices for ALL open trade symbols here if they differ from current `symbol`
+                self.order_manager.check_and_trigger_sl_tp(current_prices_for_sl_tp_check)
 
-            # 3. Process signals for new trades
-            # The signal generation should ideally not depend on already having a position,
-            # but the decision to act on the signal might (e.g. don't open new BUY if already long).
-            # For now, we assume strategy generates signal regardless of current position.
-            signal_action = self._process_signals(market_data, symbol) # Returns 'buy', 'sell', or 'hold'
+                # 3. Process signals for new trades
+                # The signal generation should ideally not depend on already having a position,
+                # but the decision to act on the signal might (e.g. don't open new BUY if already long).
+                # For now, we assume strategy generates signal regardless of current position.
+                if self.is_running: # Check again before potentially long operation
+                    signal_action = self._process_signals(market_data, symbol) # Returns 'buy', 'sell', or 'hold'
+                else:
+                    break # Exit symbol loop if bot stopped
 
-            if not signal_action or signal_action == 'hold':
-                print(f"Signal is '{signal_action}' for {symbol}, no new action taken.")
-                # continue # Don't continue, portfolio summary should still be printed at the end
-            else:
-                # 4. Execute trade based on signal
-                # _execute_trade now needs more info to calculate SL and determine entry.
-                self._execute_trade(signal_action, symbol, market_data)
+                if not signal_action or signal_action == 'hold':
+                    print(f"Signal is '{signal_action}' for {symbol}, no new action taken.")
+                elif self.is_running: # Check before executing trade
+                    # 4. Execute trade based on signal
+                    # _execute_trade now needs more info to calculate SL and determine entry.
+                    self._execute_trade(signal_action, symbol, market_data)
 
-        # Get final portfolio summary after all symbols processed
-        self.order_manager.get_portfolio_summary()
+            if not self.is_running: # Check after symbols loop
+                break
+
+            # Optional: add a sleep here to control loop frequency for live trading mode
+            # For backtesting this loop runs as fast as possible.
+            # For a live bot, you'd typically sleep for interval (e.g. 1 min, 5 mins, 1 hour)
+            print("Completed a cycle through symbols. Waiting for next cycle or stop signal...")
+            import time # Use time.sleep for controlled delay
+            for _ in range(10): # Sleep for 10 seconds, but check is_running every second
+                if not self.is_running:
+                    break
+                time.sleep(1)
+
+        print("TradingBot loop finished.")
+        # Get final portfolio summary when bot stops or loop finishes
+        if hasattr(self.order_manager, 'get_portfolio_summary'):
+             self.order_manager.get_portfolio_summary()
+
+    def stop(self):
+        print("TradingBot stop signal received.")
+        self.is_running = False
 
 
     def _fetch_data(self, symbol):
