@@ -24,13 +24,17 @@ class OrderManager:
         print("OrderManager is in MT5 mode. Portfolio will be fetched from MT5 if connected.")
 
     def _get_mt5_symbol_info(self, symbol: str):
-        if not mt5: return None
+        if not mt5:
+            print("[OrderManager._get_mt5_symbol_info] ERROR: mt5 library not available.")
+            return None
+
+        print(f"[OrderManager._get_mt5_symbol_info] Fetching symbol info for {symbol}...")
         info = mt5.symbol_info(symbol)
         if not info:
-            print(f"Failed to get symbol_info for {symbol}: {mt5.last_error()}")
-            # Attempt to select symbol if not found, might help if it's just not visible
+            print(f"[OrderManager._get_mt5_symbol_info] Failed to get symbol_info for {symbol} initially: {mt5.last_error()}")
+            print(f"[OrderManager._get_mt5_symbol_info] Attempting mt5.symbol_select({symbol}, True)...")
             if not mt5.symbol_select(symbol, True):
-                print(f"mt5.symbol_select({symbol}, True) also failed.")
+                print(f"[OrderManager._get_mt5_symbol_info] mt5.symbol_select({symbol}, True) also failed.")
                 return None
             info = mt5.symbol_info(symbol) # Try again
             if not info:
@@ -43,26 +47,34 @@ class OrderManager:
         Sends a market order to MT5 based on calculated volume, SL, and TP.
         entry_price_target is used for R:R calculation, actual fill price comes from MT5.
         """
-        if not mt5 or not mt5.terminal_info(): # Check if mt5 library is available and initialized
-            print("OrderManager: MT5 not available or not initialized. Cannot execute MT5 order.")
-            return None # Fallback to simulation or error
+        if not mt5 or not mt5.terminal_info():
+            print("[OrderManager.execute_order] ERROR: MT5 library not available or not initialized.")
+            return None
 
+        print(f"[OrderManager.execute_order] Attempting order: {symbol}, side: {side}, entry_target: {entry_price_target}, sl_target: {stop_loss_target_price}")
         side = side.upper()
         if side not in ['BUY', 'SELL']:
-            print(f"Invalid side '{side}'. Must be 'BUY' or 'SELL'.")
+            print(f"[OrderManager.execute_order] ERROR: Invalid side '{side}'. Must be 'BUY' or 'SELL'.")
             return None
 
         account_info = mt5.account_info()
         if not account_info:
-            print(f"Failed to get account_info: {mt5.last_error()}. Cannot execute order.")
+            print(f"[OrderManager.execute_order] ERROR: Failed to get account_info: {mt5.last_error()}.")
             return None
-        portfolio_equity = account_info.balance # Or .equity, depending on risk model preference
+        print(f"[OrderManager.execute_order] Account Info: login={account_info.login}, balance={account_info.balance}, equity={account_info.equity}, currency={account_info.currency}")
+        portfolio_equity = account_info.balance
 
         symbol_info = self._get_mt5_symbol_info(symbol)
         if not symbol_info:
-            return None # Error already printed by _get_mt5_symbol_info
+            print(f"[OrderManager.execute_order] ERROR: Could not get symbol_info for {symbol} (already logged in _get_mt5_symbol_info).")
+            return None
+        print(f"[OrderManager.execute_order] Symbol Info for {symbol}: Digits={symbol_info.digits}, Point={symbol_info.point}, ContractSize={symbol_info.trade_contract_size}, MinVol={symbol_info.volume_min}, MaxVol={symbol_info.volume_max}, StepVol={symbol_info.volume_step}, TickValue={symbol_info.trade_tick_value}, TickSize={symbol_info.trade_tick_size}")
+
 
         point = symbol_info.point
+        if point == 0: # Avoid division by zero if point is unexpectedly zero
+            print(f"[OrderManager.execute_order] ERROR: Symbol point for {symbol} is 0. Cannot proceed.")
+            return None
         min_volume = symbol_info.volume_min
         max_volume = symbol_info.volume_max
         volume_step = symbol_info.volume_step
@@ -73,99 +85,104 @@ class OrderManager:
         # If symbol_info.trade_tick_size != point, then value_per_point_per_lot = trade_tick_value * (point / symbol_info.trade_tick_size)
         # However, often trade_tick_value already considers this for the profit currency.
 
-        if trade_tick_value <= 0: # Should not happen for valid symbols
-            print(f"Invalid trade_tick_value ({trade_tick_value}) for {symbol}. Cannot calculate volume.")
+        if trade_tick_value <= 0:
+            print(f"[OrderManager.execute_order] ERROR: Invalid trade_tick_value ({trade_tick_value}) for {symbol}.")
             return None
 
-        # Calculate Volume (Lots)
+        print(f"[OrderManager.execute_order] Portfolio Equity (Balance): {portfolio_equity}")
         risk_amount_dollars = portfolio_equity * self.config.RISK_PER_TRADE_PERCENT
+        print(f"[OrderManager.execute_order] Config Risk %: {self.config.RISK_PER_TRADE_PERCENT*100}%, Risk Amount $: {risk_amount_dollars}")
 
         if side == 'BUY':
             dollar_risk_per_unit_price_diff = entry_price_target - stop_loss_target_price
         else: # SELL
             dollar_risk_per_unit_price_diff = stop_loss_target_price - entry_price_target
 
-        if dollar_risk_per_unit_price_diff <= 1e-9: # Using epsilon for float comparison to avoid division by zero or tiny diff
-            print(f"Invalid SL: Entry {entry_price_target}, SL {stop_loss_target_price}. Price difference is too small or negative.")
+        if dollar_risk_per_unit_price_diff <= 1e-9:
+            print(f"[OrderManager.execute_order] ERROR: Invalid SL. Entry {entry_price_target}, SL {stop_loss_target_price}. Price difference is too small or negative.")
             return None
 
         price_diff_in_points = dollar_risk_per_unit_price_diff / point
-        if price_diff_in_points <= 0: # Should be caught by previous check too
-             print(f"Invalid SL: Price difference in points is {price_diff_in_points}. Entry {entry_price_target}, SL {stop_loss_target_price}.")
+        print(f"[OrderManager.execute_order] Target Price Diff (SL): {dollar_risk_per_unit_price_diff}, Points Diff: {price_diff_in_points}")
+        if price_diff_in_points <= 0:
+             print(f"[OrderManager.execute_order] ERROR: Invalid SL. Price difference in points is {price_diff_in_points}. Entry {entry_price_target}, SL {stop_loss_target_price}.")
              return None
 
         dollar_risk_per_lot = price_diff_in_points * trade_tick_value
+        print(f"[OrderManager.execute_order] Symbol Tick Value (used for calc): {trade_tick_value}, Tick Size: {getattr(symbol_info, 'trade_tick_size', 'N/A')}, Point: {point}")
+        print(f"[OrderManager.execute_order] Calculated Dollar Risk Per Lot: {dollar_risk_per_lot}")
         if dollar_risk_per_lot <= 1e-9:
-            print(f"Calculated dollar_risk_per_lot is too small or zero ({dollar_risk_per_lot}). Check symbol's tick value or SL distance.")
+            print(f"[OrderManager.execute_order] ERROR: Calculated dollar_risk_per_lot is too small or zero ({dollar_risk_per_lot}).")
             return None
 
         raw_volume = risk_amount_dollars / dollar_risk_per_lot
+        print(f"[OrderManager.execute_order] Raw Volume: {raw_volume}, Min Vol: {min_volume}, Max Vol: {max_volume}, Step: {volume_step}")
 
-        # Adjust volume to meet min_volume, max_volume and volume_step constraints
-        volume = max(min_volume, math.floor(raw_volume / volume_step) * volume_step)
-        volume = round(volume, len(str(volume_step).split('.')[-1]) if '.' in str(volume_step) else 0) # Round to step precision
+        volume = max(min_volume, math.floor(raw_volume / volume_step) * volume_step) if volume_step > 0 else raw_volume
+        volume = round(volume, len(str(volume_step).split('.')[-1]) if '.' in str(volume_step) and volume_step > 0 else 8)
+        print(f"[OrderManager.execute_order] Adjusted Volume (step applied): {volume}")
 
         if volume > max_volume :
             volume = max_volume
-            print(f"Calculated volume {raw_volume:.4f} exceeds max_volume {max_volume}. Capping to max_volume.")
-        if volume < min_volume: # Should not happen if max(min_volume, ...) is used correctly unless min_volume is 0
-            print(f"Calculated volume {volume:.4f} is less than min_volume {min_volume}. Cannot execute order.")
+            print(f"[OrderManager.execute_order] WARNING: Calculated volume {raw_volume:.4f} exceeds max_volume {max_volume}. Capping to max_volume.")
+        if volume < min_volume and not math.isclose(volume, min_volume):
+            print(f"[OrderManager.execute_order] ERROR: Calculated volume {volume:.4f} is less than min_volume {min_volume}.")
             return None
-        if volume <= 1e-9 : # Effectively zero
-            print(f"Final calculated volume is zero or too small ({volume:.4f}). Cannot execute order.")
+        if volume <= 1e-9 :
+            print(f"[OrderManager.execute_order] ERROR: Final calculated volume is zero or too small ({volume:.4f}).")
             return None
 
-        # Determine SL/TP absolute prices
         sl_price = round(stop_loss_target_price, symbol_info.digits)
         if side == 'BUY':
             tp_price = round(entry_price_target + (dollar_risk_per_unit_price_diff * self.config.DEFAULT_RISK_REWARD_RATIO), symbol_info.digits)
             order_type = mt5.ORDER_TYPE_BUY
-            price = mt5.symbol_info_tick(symbol).ask # Use ASK for BUY
+            current_market_exec_price = mt5.symbol_info_tick(symbol).ask
         else: # SELL
             tp_price = round(entry_price_target - (dollar_risk_per_unit_price_diff * self.config.DEFAULT_RISK_REWARD_RATIO), symbol_info.digits)
             order_type = mt5.ORDER_TYPE_SELL
-            price = mt5.symbol_info_tick(symbol).bid # Use BID for SELL
+            current_market_exec_price = mt5.symbol_info_tick(symbol).bid
 
-        if price == 0 : # Price not available from tick
-            print(f"Could not get current market price for {symbol} (Ask/Bid is 0). Cannot execute.")
+        print(f"[OrderManager.execute_order] SL Price: {sl_price}, TP Price: {tp_price} (Digits: {symbol_info.digits})")
+        print(f"[OrderManager.execute_order] Market Execution Price (Bid/Ask): {current_market_exec_price}")
+
+        if current_market_exec_price == 0 :
+            print(f"[OrderManager.execute_order] ERROR: Could not get current market price for {symbol} (Ask/Bid is 0).")
             return None
 
-        # Ensure SL/TP are not zero if calculated to be so (highly unlikely with valid inputs)
-        if sl_price <= 0 : sl_price = 0.0 # MT5 uses 0.0 for no SL/TP
+        if sl_price <= 0 and order_type == mt5.ORDER_TYPE_BUY : sl_price = 0.0
+        if sl_price <= 0 and order_type == mt5.ORDER_TYPE_SELL and stop_loss_target_price > 0: # For sell, SL is above entry. If target was 0 or less, it's an issue.
+             print(f"[OrderManager.execute_order] WARNING: SL price for SELL is zero or negative ({sl_price}) but target was {stop_loss_target_price}. Setting SL to 0 (no SL).")
+             sl_price = 0.0
         if tp_price <= 0 : tp_price = 0.0
 
         request = {
-            "action": mt5.TRADE_ACTION_DEAL, # Market execution
-            "symbol": symbol,
-            "volume": volume,
-            "type": order_type,
-            "price": price, # Current market price for execution
-            "sl": sl_price,
-            "tp": tp_price,
-            "deviation": 20, # Acceptable price deviation in points
-            "magic": self.config.MT5_MAGIC_NUMBER if hasattr(self.config, 'MT5_MAGIC_NUMBER') else 12345, # From config
+            "action": mt5.TRADE_ACTION_DEAL,
+            "symbol": symbol, "volume": volume, "type": order_type,
+            "price": current_market_exec_price,
+            "sl": sl_price, "tp": tp_price,
+            "deviation": getattr(self.config, 'MT5_SLIPPAGE', 20),
+            "magic": getattr(self.config, 'MT5_MAGIC_NUMBER', 12345),
             "comment": "PythonBotTrade",
-            "type_time": mt5.ORDER_TIME_GTC, # Good 'til cancelled (though for market orders, it's immediate)
-            "type_filling": mt5.ORDER_FILLING_IOC, # Immediate Or Cancel
+            "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": mt5.ORDER_FILLING_IOC,
         }
 
-        print(f"\nMT5 Order Request for {symbol}: Side={side}, Vol={volume:.2f}, EntryTarget={entry_price_target:.{symbol_info.digits}f}, Price={price:.{symbol_info.digits}f}, SL={sl_price:.{symbol_info.digits}f}, TP={tp_price:.{symbol_info.digits}f}")
-
+        print(f"[OrderManager.execute_order] MT5 Order Request: {request}")
         result = mt5.order_send(request)
 
         if result is None:
-            print(f"  MT5 Order Send FAILED for {symbol}. MT5 Error: No response from server.")
+            print(f"[OrderManager.execute_order] ERROR: order_send returned None. Last MT5 error: {mt5.last_error()}")
             return None
 
+        print(f"[OrderManager.execute_order] MT5 Order Send Result: {result}")
         if result.retcode != mt5.TRADE_RETCODE_DONE:
-            print(f"  MT5 Order Send FAILED for {symbol}. Retcode: {result.retcode} - {result.comment}")
-            print(f"  MT5 Last Error: {mt5.last_error()}")
-            # You might want to check result.request to see the request MT5 actually processed if available
+            print(f"[OrderManager.execute_order] ERROR: Trade not successful. RetCode: {result.retcode}, Comment: {result.comment}. Last MT5 error: {mt5.last_error()}")
+            if hasattr(result, 'request'): print(f"[OrderManager.execute_order] Failed Request Details: {result.request}")
             return None
         else:
-            print(f"  MT5 Order Send SUCCESSFUL for {symbol}. Ticket: {result.order}, Price: {result.price}, Volume: {result.volume}")
+            print(f"[OrderManager.execute_order] SUCCESS: Ticket: {result.order}, Price: {result.price}, Volume: {result.volume}, Comment: {result.comment}")
             order_details = {
-                "order_id": str(result.order), # MT5 ticket
+                "order_id": str(result.order),
                 "symbol": symbol,
                 "side": side,
                 "status": "OPEN", # Assuming it's open immediately, will be confirmed by positions_get

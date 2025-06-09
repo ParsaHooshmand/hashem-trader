@@ -161,11 +161,16 @@ class TradingBot:
 
     def _process_signals(self, strategy_input_data: list[dict], symbol: str) -> str:
         # strategy_input_data is already prepared (e.g. HA calculated if needed)
-        print(f"Processing signals for {symbol} with {len(strategy_input_data)} strategy data points.")
+        print(f"[TradingBot._process_signals] Processing signals for {symbol} with {len(strategy_input_data)} strategy data points.")
         if not strategy_input_data:
+            print(f"[TradingBot._process_signals] No strategy input data for {symbol}. Holding.")
             return 'hold'
+
+        last_candle_for_strat_str = str(strategy_input_data[-1])[:200] # Truncate for brevity
+        print(f"[TradingBot._process_signals] Last candle for strategy for {symbol}: {last_candle_for_strat_str}...")
+
         signal_action = self.strategy.generate_signals(strategy_input_data)
-        print(f"Strategy generated signal: {signal_action} for {symbol}")
+        print(f"[TradingBot._process_signals] Signal from strategy for {symbol}: {signal_action}")
         return signal_action
 
     def _execute_trade(self, signal_action: str, symbol: str, ohlcv_market_data: list[dict]):
@@ -173,23 +178,20 @@ class TradingBot:
         Determines SL, TP, and entry price, then calls OrderManager.
         market_data is the list of candles (standard or HA).
         """
-        # ohlcv_market_data is used for determining SL from raw candle features (low/high)
-        # entry_price_target is derived from the latest candle's close (could be HA close if strategy used HA)
+        print(f"[TradingBot._execute_trade] Attempting trade. Signal: {signal_action}, Symbol: {symbol}")
+
         if not ohlcv_market_data:
-            print(f"Cannot execute trade for {symbol}: No OHLCV market data provided for SL calculation.")
+            print(f"[TradingBot._execute_trade] ERROR: Cannot execute trade for {symbol}: No OHLCV market data provided for SL calculation.")
             return
 
         latest_ohlcv_candle = ohlcv_market_data[-1]
+        print(f"[TradingBot._execute_trade] Candle for SL/Entry calc (ohlcv_market_data[-1]): {latest_ohlcv_candle}")
 
-        # Entry price target is based on the close of the candle that generated the signal.
-        # If strategy used HA data, the signal was based on last HA close.
-        # For execution, we use the actual close of the corresponding OHLCV candle.
         entry_price_target = latest_ohlcv_candle.get('close')
         if entry_price_target is None:
-            print(f"Could not determine entry price (close) from latest OHLCV candle for {symbol}. Candle: {latest_ohlcv_candle}")
+            print(f"[TradingBot._execute_trade] ERROR: Could not determine entry price (close) from latest OHLCV candle for {symbol}. Candle: {latest_ohlcv_candle}")
             return
 
-        # Determine Stop Loss based on the raw OHLCV candle features
         raw_sl_price = 0
         if signal_action == 'buy':
             raw_sl_price = latest_ohlcv_candle.get('low')
@@ -209,41 +211,42 @@ class TradingBot:
             fallback_sl = entry_price_target * (1 - self.config.MIN_STOP_LOSS_PERCENTAGE)
             if raw_sl_price >= entry_price_target:
                 stop_loss_price = fallback_sl
-                print(f"  Raw SL {raw_sl_price} for BUY is invalid vs entry {entry_price_target}. Using fallback SL: {stop_loss_price:.5f}")
-            elif raw_sl_price > fallback_sl: # Raw SL is valid but tighter than min %
+                print(f"[TradingBot._execute_trade] Raw SL {raw_sl_price} for BUY is invalid vs entry {entry_price_target}. Using fallback SL: {stop_loss_price:.5f}")
+            elif raw_sl_price > fallback_sl:
                 stop_loss_price = fallback_sl
-                print(f"  Raw SL {raw_sl_price} for BUY is too tight vs min %. Using fallback SL: {stop_loss_price:.5f}")
-            else: # Raw SL is valid and not tighter
+                print(f"[TradingBot._execute_trade] Raw SL {raw_sl_price} for BUY is too tight vs min %. Using fallback SL: {stop_loss_price:.5f}")
+            else:
                 stop_loss_price = raw_sl_price
         elif signal_action == 'sell':
             fallback_sl = entry_price_target * (1 + self.config.MIN_STOP_LOSS_PERCENTAGE)
             if raw_sl_price <= entry_price_target:
                 stop_loss_price = fallback_sl
-                print(f"  Raw SL {raw_sl_price} for SELL is invalid vs entry {entry_price_target}. Using fallback SL: {stop_loss_price:.5f}")
-            elif raw_sl_price < fallback_sl: # Raw SL is valid but tighter than min %
+                print(f"[TradingBot._execute_trade] Raw SL {raw_sl_price} for SELL is invalid vs entry {entry_price_target}. Using fallback SL: {stop_loss_price:.5f}")
+            elif raw_sl_price < fallback_sl:
                 stop_loss_price = fallback_sl
-                print(f"  Raw SL {raw_sl_price} for SELL is too tight vs min %. Using fallback SL: {stop_loss_price:.5f}")
-            else: # Raw SL is valid and not tighter
+                print(f"[TradingBot._execute_trade] Raw SL {raw_sl_price} for SELL is too tight vs min %. Using fallback SL: {stop_loss_price:.5f}")
+            else:
                 stop_loss_price = raw_sl_price
 
-        if abs(entry_price_target - stop_loss_price) < 1e-9 * entry_price_target : # Check if SL is effectively same as entry
-             print(f"  Trade REJECTED for {symbol}: Entry price ({entry_price_target:.5f}) and Stop Loss price ({stop_loss_price:.5f}) are too close or identical.")
+        print(f"[TradingBot._execute_trade] Calculated entry_price_target: {entry_price_target:.5f}, stop_loss_price: {stop_loss_price:.5f}")
+
+        if abs(entry_price_target - stop_loss_price) < 1e-9 * entry_price_target :
+             print(f"[TradingBot._execute_trade]  Trade REJECTED for {symbol}: Entry price ({entry_price_target:.5f}) and Stop Loss price ({stop_loss_price:.5f}) are too close or identical.")
              return
 
-        print(f"Attempting to execute {signal_action.upper()} for {symbol}. Entry Target: {entry_price_target:.5f}, Calculated SL: {stop_loss_price:.5f}")
+        print(f"[TradingBot._execute_trade] Attempting to call OrderManager for {signal_action.upper()} {symbol}. Entry Target: {entry_price_target:.5f}, Calculated SL: {stop_loss_price:.5f}")
 
-        # OrderManager's execute_order now expects entry_price_target, stop_loss_target_price, and current_market_data (latest candle)
-        # current_market_data is latest_ohlcv_candle here.
         trade_result = self.order_manager.execute_order(
             symbol,
             signal_action,
-            entry_price_target, # The price strategy decided to enter at (e.g. close of signal candle)
-            stop_loss_price,    # The calculated SL price
-            latest_ohlcv_candle # Context for timestamp, or if OM needs more from current candle
+            entry_price_target,
+            stop_loss_price,
+            latest_ohlcv_candle
         )
+        print(f"[TradingBot._execute_trade] Order manager execution result: {trade_result}")
 
         if trade_result and self.on_trade_callback:
             try:
-                self.on_trade_callback(trade_result) # Notify web app if callback provided
+                self.on_trade_callback(trade_result)
             except Exception as e:
-                print(f"Error in on_trade_callback: {e}")
+                print(f"[TradingBot._execute_trade] Error in on_trade_callback: {e}")
