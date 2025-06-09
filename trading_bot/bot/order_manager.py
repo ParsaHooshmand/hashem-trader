@@ -1,307 +1,353 @@
-import uuid
+import time
 import math # For rounding quantities
+import sys
 
-# It's better to pass config explicitly rather than importing globally
-# import config # Not ideal within a class module like this if it can be avoided.
+# Attempt to import MetaTrader5. If it fails, mt5 will be None.
+try:
+    import MetaTrader5 as mt5
+    print("MetaTrader5 library imported successfully in OrderManager (functionality depends on runtime).")
+except ImportError:
+    print("WARNING (OrderManager): MetaTrader5 library not found. MT5 functionalities will be simulated or unavailable.")
+    mt5 = None
 
 class OrderManager:
-    def __init__(self, initial_capital: float, config_module): # Added config_module
-        self.cash = initial_capital
-        self.positions = {}  # Stores quantity of each symbol, e.g., {'BTC/USD_SIM': 0.5}
-        self.open_trades = [] # List of dicts for open trades
-        self.closed_trades = [] # List of dicts for closed trades (for P&L tracking later)
-        self.config = config_module # Store the passed config module
-        self.next_order_id_counter = 1 # Simple order ID counter for simulation
-        print(f"OrderManager initialized with initial capital: ${self.cash:,.2f} and risk per trade: {self.config.RISK_PER_TRADE_PERCENT*100}%")
+    def __init__(self, initial_capital: float, config_module): # initial_capital might be less relevant if always fetching from MT5
+        self.config = config_module
+        self.open_trades_cache = [] # Internal cache, MT5 is source of truth for positions
+        self.closed_trades_log = [] # Log of trades closed by this system or detected as closed
 
-    def _generate_order_id(self) -> str:
-        # Using a simpler counter for sim, UUID was a bit overkill for this stage
-        order_id = f"sim_ord_{self.next_order_id_counter}"
-        self.next_order_id_counter += 1
-        return order_id
+        # MT5 connection status should ideally be managed by a higher-level component (e.g. TradingBot or App)
+        # and checked before calling MT5-specific methods.
+        # For robustness, methods here will also check `if not mt5: return ...`
 
-    def execute_order(self, symbol: str, side: str, entry_price: float, stop_loss_price: float, current_market_data: dict) -> dict | None:
+        print(f"OrderManager initialized. RISK_PER_TRADE_PERCENT: {self.config.RISK_PER_TRADE_PERCENT*100}%")
+        print("OrderManager is in MT5 mode. Portfolio will be fetched from MT5 if connected.")
+
+    def _get_mt5_symbol_info(self, symbol: str):
+        if not mt5: return None
+        info = mt5.symbol_info(symbol)
+        if not info:
+            print(f"Failed to get symbol_info for {symbol}: {mt5.last_error()}")
+            # Attempt to select symbol if not found, might help if it's just not visible
+            if not mt5.symbol_select(symbol, True):
+                print(f"mt5.symbol_select({symbol}, True) also failed.")
+                return None
+            info = mt5.symbol_info(symbol) # Try again
+            if not info:
+                print(f"Still failed to get symbol_info for {symbol} after select: {mt5.last_error()}")
+                return None
+        return info
+
+    def execute_order(self, symbol: str, side: str, entry_price_target: float, stop_loss_target_price: float, current_market_data: dict) -> dict | None:
         """
-        Executes a trade based on calculated position size, stop-loss, and take-profit.
-        current_market_data is the latest candle data (dict), used if needed for context.
+        Sends a market order to MT5 based on calculated volume, SL, and TP.
+        entry_price_target is used for R:R calculation, actual fill price comes from MT5.
         """
-        order_id = self._generate_order_id()
+        if not mt5 or not mt5.terminal_info(): # Check if mt5 library is available and initialized
+            print("OrderManager: MT5 not available or not initialized. Cannot execute MT5 order.")
+            return None # Fallback to simulation or error
+
         side = side.upper()
-
         if side not in ['BUY', 'SELL']:
-            print(f"Order {order_id} REJECTED: Invalid side '{side}'. Must be 'BUY' or 'SELL'.")
+            print(f"Invalid side '{side}'. Must be 'BUY' or 'SELL'.")
             return None
 
-        if entry_price <= 0:
-            print(f"Order {order_id} REJECTED: Entry price must be positive. Got: {entry_price}")
+        account_info = mt5.account_info()
+        if not account_info:
+            print(f"Failed to get account_info: {mt5.last_error()}. Cannot execute order.")
+            return None
+        portfolio_equity = account_info.balance # Or .equity, depending on risk model preference
+
+        symbol_info = self._get_mt5_symbol_info(symbol)
+        if not symbol_info:
+            return None # Error already printed by _get_mt5_symbol_info
+
+        point = symbol_info.point
+        min_volume = symbol_info.volume_min
+        max_volume = symbol_info.volume_max
+        volume_step = symbol_info.volume_step
+        trade_tick_value = symbol_info.trade_tick_value # Value of a tick for 1 lot. A point may have multiple ticks.
+
+        # For many symbols, 1 point = 1 tick. If not, trade_tick_value might need adjustment.
+        # Assuming point = tick size for simplicity here, so trade_tick_value is per point move for 1 lot.
+        # If symbol_info.trade_tick_size != point, then value_per_point_per_lot = trade_tick_value * (point / symbol_info.trade_tick_size)
+        # However, often trade_tick_value already considers this for the profit currency.
+
+        if trade_tick_value <= 0: # Should not happen for valid symbols
+            print(f"Invalid trade_tick_value ({trade_tick_value}) for {symbol}. Cannot calculate volume.")
             return None
 
-        if stop_loss_price <= 0:
-            print(f"Order {order_id} REJECTED: Stop loss price must be positive. Got: {stop_loss_price}")
-            return None
-
-        # Calculate Portfolio Value (Simplified for now to cash - can be expanded)
-        # True equity = self.cash + sum(self.positions[symbol] * current_market_prices[symbol])
-        # Using cash for simplicity in this step, assuming no other open positions affect margin significantly for this trade.
-        portfolio_equity = self.cash
+        # Calculate Volume (Lots)
         risk_amount_dollars = portfolio_equity * self.config.RISK_PER_TRADE_PERCENT
 
         if side == 'BUY':
-            dollar_risk_per_unit = entry_price - stop_loss_price
+            dollar_risk_per_unit_price_diff = entry_price_target - stop_loss_target_price
         else: # SELL
-            dollar_risk_per_unit = stop_loss_price - entry_price
+            dollar_risk_per_unit_price_diff = stop_loss_target_price - entry_price_target
 
-        if dollar_risk_per_unit <= 1e-9: # Using epsilon for float comparison
-            print(f"Order {order_id} REJECTED: Stop loss ({stop_loss_price}) must be different from entry price ({entry_price}) to calculate risk per unit.")
-            print(f"Dollar risk per unit calculated as: {dollar_risk_per_unit}")
+        if dollar_risk_per_unit_price_diff <= 1e-9: # Using epsilon for float comparison to avoid division by zero or tiny diff
+            print(f"Invalid SL: Entry {entry_price_target}, SL {stop_loss_target_price}. Price difference is too small or negative.")
             return None
 
-        quantity = risk_amount_dollars / dollar_risk_per_unit
-        # Basic rounding for quantity (e.g., 8 decimal places for crypto)
-        # This should be symbol-specific based on exchange rules in a real system
-        quantity = math.floor(quantity * 1e8) / 1e8 # Floor to avoid over-exposure
+        price_diff_in_points = dollar_risk_per_unit_price_diff / point
+        if price_diff_in_points <= 0: # Should be caught by previous check too
+             print(f"Invalid SL: Price difference in points is {price_diff_in_points}. Entry {entry_price_target}, SL {stop_loss_target_price}.")
+             return None
 
-        if quantity <= 1e-9: # Quantity is too small or zero
-            print(f"Order {order_id} REJECTED: Calculated quantity ({quantity:.8f}) is too small based on risk parameters and stop distance.")
+        dollar_risk_per_lot = price_diff_in_points * trade_tick_value
+        if dollar_risk_per_lot <= 1e-9:
+            print(f"Calculated dollar_risk_per_lot is too small or zero ({dollar_risk_per_lot}). Check symbol's tick value or SL distance.")
             return None
 
-        trade_value = quantity * entry_price
+        raw_volume = risk_amount_dollars / dollar_risk_per_lot
 
-        print(f"\nAttempting Order {order_id}: {side} {quantity:.8f} {symbol} at ${entry_price:,.2f}")
-        print(f"  SL: ${stop_loss_price:,.2f}, Risk/Unit: ${dollar_risk_per_unit:,.2f}, Total Risk: ${risk_amount_dollars:,.2f}, Trade Value: ${trade_value:,.2f}")
+        # Adjust volume to meet min_volume, max_volume and volume_step constraints
+        volume = max(min_volume, math.floor(raw_volume / volume_step) * volume_step)
+        volume = round(volume, len(str(volume_step).split('.')[-1]) if '.' in str(volume_step) else 0) # Round to step precision
 
+        if volume > max_volume :
+            volume = max_volume
+            print(f"Calculated volume {raw_volume:.4f} exceeds max_volume {max_volume}. Capping to max_volume.")
+        if volume < min_volume: # Should not happen if max(min_volume, ...) is used correctly unless min_volume is 0
+            print(f"Calculated volume {volume:.4f} is less than min_volume {min_volume}. Cannot execute order.")
+            return None
+        if volume <= 1e-9 : # Effectively zero
+            print(f"Final calculated volume is zero or too small ({volume:.4f}). Cannot execute order.")
+            return None
+
+        # Determine SL/TP absolute prices
+        sl_price = round(stop_loss_target_price, symbol_info.digits)
         if side == 'BUY':
-            if self.cash >= trade_value:
-                self.cash -= trade_value
-                self.positions[symbol] = self.positions.get(symbol, 0.0) + quantity
+            tp_price = round(entry_price_target + (dollar_risk_per_unit_price_diff * self.config.DEFAULT_RISK_REWARD_RATIO), symbol_info.digits)
+            order_type = mt5.ORDER_TYPE_BUY
+            price = mt5.symbol_info_tick(symbol).ask # Use ASK for BUY
+        else: # SELL
+            tp_price = round(entry_price_target - (dollar_risk_per_unit_price_diff * self.config.DEFAULT_RISK_REWARD_RATIO), symbol_info.digits)
+            order_type = mt5.ORDER_TYPE_SELL
+            price = mt5.symbol_info_tick(symbol).bid # Use BID for SELL
 
-                take_profit_price = entry_price + (dollar_risk_per_unit * self.config.DEFAULT_RISK_REWARD_RATIO)
+        if price == 0 : # Price not available from tick
+            print(f"Could not get current market price for {symbol} (Ask/Bid is 0). Cannot execute.")
+            return None
 
-                trade_details = {
-                    "order_id": order_id, "symbol": symbol, "side": "BUY", "status": "OPEN",
-                    "quantity": quantity, "entry_price": entry_price,
-                    "stop_loss_price": stop_loss_price, "take_profit_price": take_profit_price,
-                    "entry_timestamp": current_market_data.get('timestamp') # From latest candle
-                }
-                self.open_trades.append(trade_details)
-                print(f"  SIMULATED BUY EXECUTED: {quantity:.8f} {symbol} at ${entry_price:,.2f}. TP: ${take_profit_price:,.2f}. New Cash: ${self.cash:,.2f}")
-                return trade_details
-            else:
-                print(f"  Order {order_id} FAILED: Insufficient funds. Required: ${trade_value:,.2f}, Available: ${self.cash:,.2f}")
-                return None
-        elif side == 'SELL': # Assuming we are selling an asset we own, not shorting yet
-            if self.positions.get(symbol, 0.0) >= quantity:
-                self.cash += trade_value # For selling owned asset, cash increases
-                self.positions[symbol] -= quantity
-                if abs(self.positions[symbol]) < 1e-9 : # Clean up if quantity becomes zero
-                    del self.positions[symbol]
+        # Ensure SL/TP are not zero if calculated to be so (highly unlikely with valid inputs)
+        if sl_price <= 0 : sl_price = 0.0 # MT5 uses 0.0 for no SL/TP
+        if tp_price <= 0 : tp_price = 0.0
 
-                take_profit_price = entry_price - (dollar_risk_per_unit * self.config.DEFAULT_RISK_REWARD_RATIO)
+        request = {
+            "action": mt5.TRADE_ACTION_DEAL, # Market execution
+            "symbol": symbol,
+            "volume": volume,
+            "type": order_type,
+            "price": price, # Current market price for execution
+            "sl": sl_price,
+            "tp": tp_price,
+            "deviation": 20, # Acceptable price deviation in points
+            "magic": self.config.MT5_MAGIC_NUMBER if hasattr(self.config, 'MT5_MAGIC_NUMBER') else 12345, # From config
+            "comment": "PythonBotTrade",
+            "type_time": mt5.ORDER_TIME_GTC, # Good 'til cancelled (though for market orders, it's immediate)
+            "type_filling": mt5.ORDER_FILLING_IOC, # Immediate Or Cancel
+        }
 
-                trade_details = {
-                    "order_id": order_id, "symbol": symbol, "side": "SELL", "status": "OPEN",
-                    "quantity": quantity, "entry_price": entry_price,
-                    "stop_loss_price": stop_loss_price, "take_profit_price": take_profit_price,
-                    "entry_timestamp": current_market_data.get('timestamp')
-                }
-                self.open_trades.append(trade_details)
-                print(f"  SIMULATED SELL EXECUTED: {quantity:.8f} {symbol} at ${entry_price:,.2f}. TP: ${take_profit_price:,.2f}. New Cash: ${self.cash:,.2f}")
-                return trade_details
-            else:
-                print(f"  Order {order_id} FAILED: Insufficient holdings for {symbol}. Required: {quantity:.8f}, Available: {self.positions.get(symbol, 0.0):.8f}")
-                return None
-        return None # Should not be reached if side is validated
+        print(f"\nMT5 Order Request for {symbol}: Side={side}, Vol={volume:.2f}, EntryTarget={entry_price_target:.{symbol_info.digits}f}, Price={price:.{symbol_info.digits}f}, SL={sl_price:.{symbol_info.digits}f}, TP={tp_price:.{symbol_info.digits}f}")
+
+        result = mt5.order_send(request)
+
+        if result is None:
+            print(f"  MT5 Order Send FAILED for {symbol}. MT5 Error: No response from server.")
+            return None
+
+        if result.retcode != mt5.TRADE_RETCODE_DONE:
+            print(f"  MT5 Order Send FAILED for {symbol}. Retcode: {result.retcode} - {result.comment}")
+            print(f"  MT5 Last Error: {mt5.last_error()}")
+            # You might want to check result.request to see the request MT5 actually processed if available
+            return None
+        else:
+            print(f"  MT5 Order Send SUCCESSFUL for {symbol}. Ticket: {result.order}, Price: {result.price}, Volume: {result.volume}")
+            order_details = {
+                "order_id": str(result.order), # MT5 ticket
+                "symbol": symbol,
+                "side": side,
+                "status": "OPEN", # Assuming it's open immediately, will be confirmed by positions_get
+                "quantity": result.volume,
+                "entry_price": result.price,
+                "stop_loss_price": sl_price if sl_price > 0 else None, # Store None if no SL was set
+                "take_profit_price": tp_price if tp_price > 0 else None, # Store None if no TP was set
+                "entry_timestamp": datetime.now(timezone.utc).isoformat(), # Current time as entry approx.
+                "mt5_ticket": result.order,
+                "comment": result.comment
+            }
+            # self.open_trades_cache.append(order_details) # Cache it, but get_portfolio_summary will be source of truth
+            # Instead of caching here, let get_portfolio_summary refresh the cache
+            return order_details
 
     def check_and_trigger_sl_tp(self, current_prices: dict):
         """
-        Checks open trades against current market prices and triggers SL/TP if hit.
-        current_prices: A dict {'SYMBOL': price, ...}
+        Broker-side SL/TP are used with MT5. This method's role is to synchronize
+        the internal state with MT5 positions if needed, or it can be passive.
+        For now, this method will be mostly passive for MT5 mode.
+        Actual open positions are fetched in get_portfolio_summary.
         """
-        if not self.open_trades:
+        if not mt5 or not mt5.terminal_info():
+            # print("OrderManager (MT5): SL/TP check skipped, MT5 not connected.")
             return
-
-        print(f"\nChecking SL/TP for {len(self.open_trades)} open trades against current prices: {current_prices}...")
-        trades_to_remove = [] # Store trades that are closed
-        for trade in self.open_trades:
-            if trade['status'] != 'OPEN':
-                continue
-
-            current_price = current_prices.get(trade['symbol'])
-            if current_price is None:
-                # print(f"  No current price for {trade['symbol']} to check SL/TP for order {trade['order_id']}.")
-                continue
-
-            closed_at_price = None
-            closure_reason = None
-
-            if trade['side'] == 'BUY':
-                if current_price <= trade['stop_loss_price']:
-                    closed_at_price = trade['stop_loss_price']
-                    closure_reason = 'CLOSED_SL'
-                elif current_price >= trade['take_profit_price']:
-                    closed_at_price = trade['take_profit_price']
-                    closure_reason = 'CLOSED_TP'
-            elif trade['side'] == 'SELL': # Assuming selling owned asset, not shorting
-                if current_price >= trade['stop_loss_price']:
-                    closed_at_price = trade['stop_loss_price']
-                    closure_reason = 'CLOSED_SL'
-                elif current_price <= trade['take_profit_price']:
-                    closed_at_price = trade['take_profit_price']
-                    closure_reason = 'CLOSED_TP'
-
-            if closed_at_price and closure_reason:
-                print(f"  CLOSING TRADE {trade['order_id']} ({trade['side']} {trade['quantity']:.8f} {trade['symbol']}) via {closure_reason} at ${closed_at_price:,.2f}")
-                trade['status'] = closure_reason
-                trade['exit_price'] = closed_at_price
-                # Update cash and positions based on closure
-                if trade['side'] == 'BUY':
-                    # Selling the bought position
-                    self.cash += trade['quantity'] * closed_at_price
-                    self.positions[trade['symbol']] -= trade['quantity'] # Should already exist
-                    if abs(self.positions[trade['symbol']]) < 1e-9: del self.positions[trade['symbol']]
-                elif trade['side'] == 'SELL':
-                    # Buying back to close the "sell" of owned asset (conceptually)
-                    # or simply realizing profit/loss on the quantity sold from holdings
-                    # For selling owned asset, the cash impact was at entry.
-                    # Here we are realizing the P&L vs entry.
-                    # The cash was already increased at entry by (entry_price * quantity)
-                    # If closed_at_price < entry_price (good for sell), cash effectively gained more.
-                    # If closed_at_price > entry_price (bad for sell), cash effectively gained less.
-                    # This part of accounting for P&L on "sell of owned" needs careful thought if we are not shorting.
-                    # For now, assuming the cash adjustment logic for SELL at entry was to increase cash by (qty * entry_price).
-                    # If we sold at $100, got $100 cash. If SL is $110 (loss), we effectively "lose" $10 from initial proceeds.
-                    # If TP is $90 (profit), we effectively "gain" $10 more.
-                    # This simplified model doesn't involve "buying back" a short.
-                    # The cash impact from closing a "sell of owned asset" is implicit in the change in value vs entry.
-                    # Let's adjust cash based on the difference from entry.
-                    # Proceeds at entry: trade['quantity'] * trade['entry_price'] (already added to cash)
-                    # Value at close: trade['quantity'] * closed_at_price
-                    # Difference: (trade['quantity'] * closed_at_price) - (trade['quantity'] * trade['entry_price'])
-                    # This difference needs to be added to cash.
-                    # No, this is wrong for selling an owned asset. The position is gone. Cash was gained at entry.
-                    # The "closing" of a sell trade (of an owned asset) means the risk exposure is over.
-                    # No further cash/position adjustment needed at SL/TP hit for this model,
-                    # as the asset was already removed from positions and cash added at entry.
-                    # The P&L is calculated by comparing entry_price and closed_at_price.
-                    pass # For selling owned asset, cash/position already handled at entry.
-
-                self.closed_trades.append(trade)
-                trades_to_remove.append(trade)
-
-        # Remove closed trades from open_trades list
-        for trade_to_remove in trades_to_remove:
-            self.open_trades.remove(trade_to_remove)
-        if trades_to_remove:
-            print(f"  {len(trades_to_remove)} trade(s) moved from open to closed.")
+        # print("OrderManager (MT5): SL/TP are managed by the broker. Syncing positions via get_portfolio_summary.")
+        # Potentially, one could fetch mt5.history_deals_get() to find recent closures
+        # and update self.closed_trades_log. This is complex for this subtask.
+        pass
 
 
     def get_portfolio_summary(self) -> dict:
-        print("\n--- Portfolio Summary ---")
-        print(f"Cash: ${self.cash:,.2f}")
+        if not mt5 or not mt5.terminal_info():
+            print("OrderManager: MT5 not available/initialized. Cannot get MT5 portfolio summary.")
+            return {
+                "cash": getattr(self.config, 'INITIAL_CAPITAL', 0), # Fallback to initial if no MT5
+                "equity": getattr(self.config, 'INITIAL_CAPITAL', 0),
+                "margin": 0, "margin_free": 0, "margin_level":0, "currency": "USD",
+                "positions": [], "open_trades_cache": list(self.open_trades_cache) # Return cache if no MT5
+            }
 
-        print("Positions:")
-        if not self.positions or all(abs(qty) < 1e-9 for qty in self.positions.values()):
-            print("  No positions held.")
-        else:
-            for symbol, qty in self.positions.items():
-                if abs(qty) > 1e-9:
-                    print(f"  {symbol}: {qty:.8f}")
+        account_info = mt5.account_info()
+        mt5_positions = mt5.positions_get()
 
-        print("Open Trades:")
-        if not self.open_trades:
-            print("  No open trades.")
-        else:
-            for trade in self.open_trades:
-                print(f"  ID: {trade['order_id']}, {trade['side']} {trade['quantity']:.8f} {trade['symbol']} "
-                      f"@ ${trade['entry_price']:,.2f}, SL: ${trade['stop_loss_price']:,.2f}, TP: ${trade['take_profit_price']:,.2f}, Status: {trade['status']}")
-        print("-------------------------\n")
-        return {"cash": self.cash, "positions": self.positions.copy(), "open_trades": self.open_trades.copy()}
+        if not account_info:
+            print("Failed to get MT5 account_info in summary.")
+            return {"error": "Failed to get MT5 account_info."}
 
-    # Placeholder methods from previous version, can be expanded or removed if not used
-    def get_order_status(self, order_id: str) -> dict | None:
-        for trade in self.open_trades + self.closed_trades:
-            if trade['order_id'] == order_id:
-                return trade
-        print(f"get_order_status: Order ID {order_id} not found.")
-        return None
+        summary_positions = []
+        current_open_tickets = set()
+        if mt5_positions:
+            for pos in mt5_positions:
+                current_open_tickets.add(pos.ticket)
+                summary_positions.append({
+                    "ticket": pos.ticket, "symbol": pos.symbol,
+                    "type": "BUY" if pos.type == mt5.ORDER_TYPE_BUY else "SELL", # Convert type
+                    "volume": pos.volume, "price_open": pos.price_open,
+                    "sl": pos.sl if pos.sl > 0 else None, "tp": pos.tp if pos.tp > 0 else None,
+                    "price_current": pos.price_current, "profit": pos.profit,
+                    "time": datetime.fromtimestamp(pos.time, tz=timezone.utc).isoformat()
+                })
 
-    def cancel_order(self, order_id: str) -> bool:
-        print(f"cancel_order: Called for order_id {order_id}. (Not fully implemented for market simulation)")
-        # If it were for limit orders, one would remove from self.open_orders if not yet filled.
-        # For this model, orders are either executed (become open_trades) or fail immediately.
-        return False
+        # Update internal cache and log closed trades
+        new_open_trades_cache = []
+        for cached_trade in self.open_trades_cache:
+            if cached_trade['mt5_ticket'] in current_open_tickets:
+                new_open_trades_cache.append(cached_trade) # Still open
+            else:
+                # This trade was in cache but no longer in MT5 positions, so it's closed
+                print(f"Trade {cached_trade['mt5_ticket']} for {cached_trade['symbol']} no longer in MT5 positions. Moving to closed.")
+                cached_trade['status'] = 'CLOSED_EXTERNALLY' # Or fetch history for exact reason
+                cached_trade['exit_price'] = None # Unknown without history_deals
+                self.closed_trades_log.append(cached_trade)
+        self.open_trades_cache = new_open_trades_cache
+
+
+        portfolio_dict = {
+            "cash": account_info.balance, # Using balance as cash-like figure
+            "equity": account_info.equity,
+            "margin": account_info.margin,
+            "margin_free": account_info.margin_free,
+            "margin_level": account_info.margin_level,
+            "currency": account_info.currency,
+            "positions": summary_positions, # Live positions from MT5
+            "open_trades_cache": list(self.open_trades_cache), # Our system's view of trades it opened
+            "closed_trades_log": list(self.closed_trades_log)
+        }
+        # For consistency with Flask app API structure
+        # The Flask app expects "open_trades" and "closed_trades" at top level of its own response
+        # This function returns a more detailed portfolio summary for the bot's internal use.
+        # The Flask app's /api/trades endpoint will re-format this if needed.
+        # Let's align with what Flask /api/trades expects for "open_trades" and "closed_trades" in this manager too.
+        # `open_trades` should be a list of dicts similar to how `execute_order` returns.
+        self.open_trades = [] # This will be populated from mt5_positions to match the structure
+        if mt5_positions:
+            for pos in mt5_positions:
+                self.open_trades.append({
+                    "order_id": str(pos.ticket), "mt5_ticket": pos.ticket,
+                    "symbol": pos.symbol,
+                    "side": "BUY" if pos.type == mt5.ORDER_TYPE_BUY else "SELL",
+                    "quantity": pos.volume, "entry_price": pos.price_open,
+                    "stop_loss_price": pos.sl if pos.sl > 0 else None,
+                    "take_profit_price": pos.tp if pos.tp > 0 else None,
+                    "status": "OPEN", # All positions from mt5.positions_get() are open
+                    "profit": pos.profit, # Add profit to open trade view
+                    "entry_timestamp": datetime.fromtimestamp(pos.time, tz=timezone.utc).isoformat()
+                })
+        portfolio_dict["open_trades"] = self.open_trades # For Flask API
+        portfolio_dict["closed_trades"] = self.closed_trades_log # For Flask API
+
+        # print("\n--- MT5 Portfolio Summary ---")
+        # print(f"Cash (Balance): ${portfolio_dict['cash']:,.2f} {portfolio_dict['currency']}")
+        # print(f"Equity: ${portfolio_dict['equity']:,.2f}")
+        # print("Open Positions (from MT5):")
+        # if not portfolio_dict["positions"]:
+        #     print("  No open positions in MT5.")
+        # else:
+        #     for pos in portfolio_dict["positions"]:
+        #         print(f"  Ticket: {pos['ticket']}, {pos['symbol']} {pos['type']} {pos['volume']:.2f} @ {pos['price_open']:.5f}, SL: {pos['sl'] or 'N/A'}, TP: {pos['tp'] or 'N/A'}, Profit: {pos['profit']:.2f}")
+        # print("-------------------------\n")
+        return portfolio_dict
 
 
 if __name__ == '__main__':
-    # Mock config for testing OrderManager directly
-    class MockConfig:
+    print("OrderManager (MT5 Mode) - Example Usage (Conceptual)")
+    print("NOTE: This requires a running & connected MT5 terminal and the MetaTrader5 library.")
+
+    class MockConfig: # For standalone testing
         RISK_PER_TRADE_PERCENT = 0.01
-        DEFAULT_RISK_REWARD_RATIO = 2.0
-        MIN_STOP_LOSS_PERCENTAGE = 0.005 # Not directly used in OM's execute_order, but good to have for context
-        SIMULATED_SYMBOLS = ['BTC/USD_SIM'] # Example
+        DEFAULT_RISK_REWARD_RATIO = 1.5
+        MT5_MAGIC_NUMBER = 234567
+        # Add other configs if OrderManager directly uses them beyond what's passed.
 
     mock_config = MockConfig()
-
     om = OrderManager(initial_capital=10000.00, config_module=mock_config)
-    om.get_portfolio_summary()
 
-    # Mock market data for entry
-    latest_btc_candle = {'timestamp': '2023-01-01 10:00:00', 'open': 30000, 'high': 30500, 'low': 29800, 'close': 30200, 'volume': 100}
+    if not mt5:
+        print("\nSkipping MT5 specific tests as MetaTrader5 library is not available.")
+    else:
+        # Conceptual MT5 connection for test (in real app, bot/app manages this)
+        if mt5.initialize():
+            print("\n(Conceptual Test) MT5 Initialized for __main__ block.")
 
-    # Test Case 1: Buy BTC
-    print("\n--- Test Case 1: Buy BTC ---")
-    # Assume entry_price is current close, SL is current low for this example
-    entry_price_1 = latest_btc_candle['close'] # 30200
-    sl_price_1 = latest_btc_candle['low']     # 29800
-    buy_order_1 = om.execute_order("BTC/USD_SIM", "BUY", entry_price_1, sl_price_1, latest_btc_candle)
-    om.get_portfolio_summary()
-
-    if buy_order_1:
-        # Test Case 2: Trigger SL for the buy order
-        print("\n--- Test Case 2: Trigger SL for Buy Order ---")
-        current_prices_sl = {"BTC/USD_SIM": sl_price_1 - 10} # Price drops below SL
-        print(f"Simulating market price drop to: {current_prices_sl}")
-        om.check_and_trigger_sl_tp(current_prices_sl)
-        om.get_portfolio_summary()
-
-    # Test Case 3: New Buy for TP test
-    print("\n--- Test Case 3: New Buy for TP Test ---")
-    # Reset cash a bit for a clean test, or use remaining cash. Let's use remaining.
-    # om.cash = 10000 # Optional: reset cash for isolated test
-    latest_eth_candle = {'timestamp': '2023-01-01 11:00:00', 'open': 2000, 'high': 2020, 'low': 1980, 'close': 2010, 'volume': 50}
-    entry_price_2 = latest_eth_candle['close'] # 2010
-    sl_price_2 = latest_eth_candle['low']     # 1980
-    buy_order_2 = om.execute_order("ETH/USD_SIM", "BUY", entry_price_2, sl_price_2, latest_eth_candle)
-    om.get_portfolio_summary()
-
-    if buy_order_2:
-        # Test Case 4: Trigger TP for the new buy order
-        print("\n--- Test Case 4: Trigger TP for Buy Order ---")
-        # TP price was calculated as: entry + (entry - SL) * RR_RATIO
-        # TP = 2010 + (2010 - 1980) * 2.0 = 2010 + 30 * 2.0 = 2010 + 60 = 2070
-        tp_price_2 = buy_order_2['take_profit_price']
-        current_prices_tp = {"ETH/USD_SIM": tp_price_2 + 5} # Price goes above TP
-        print(f"Simulating market price rise to: {current_prices_tp}")
-        om.check_and_trigger_sl_tp(current_prices_tp)
-        om.get_portfolio_summary()
-
-    # Test Case 5: Attempt Sell (insufficient holdings initially)
-    print("\n--- Test Case 5: Attempt Sell (Insufficient Holdings) ---")
-    sell_order_fail = om.execute_order("ADA/USD_SIM", "SELL", 1.0, 1.1, latest_eth_candle) # Using eth candle for timestamp
-    om.get_portfolio_summary()
-
-    # Test Case 6: Buy an asset, then sell it (successful sell of owned asset)
-    print("\n--- Test Case 6: Buy an asset, then sell it ---")
-    buy_order_3 = om.execute_order("LTC/USD_SIM", "BUY", 100, 95, {'timestamp': 'T1'})
-    om.get_portfolio_summary()
-    if buy_order_3:
-        # Now sell it
-        sell_order_3 = om.execute_order("LTC/USD_SIM", "SELL", 105, 110, {'timestamp': 'T2'}) # SL for sell is above entry
-        om.get_portfolio_summary()
-        if sell_order_3:
-            # Trigger SL on this sell trade (LTC price goes up to 110)
-            print("\n--- Test Case 6b: Trigger SL on the Sell Order ---")
-            om.check_and_trigger_sl_tp({"LTC/USD_SIM": 110})
+            # 1. Get initial portfolio
             om.get_portfolio_summary()
 
-    print("Order Manager tests finished.")
+            # 2. Simulate executing an order
+            # For a real test, ensure EURUSD is available and visible in MarketWatch in your MT5
+            symbol_to_trade = "EURUSD"
+            # These would come from strategy and market data analysis
+            example_entry_target = 1.08500
+            example_sl_target = 1.08000
+            example_current_candle = {'timestamp': datetime.now(timezone.utc).isoformat(), 'close': 1.08550} # Dummy candle
+
+            print(f"\nAttempting conceptual BUY order for {symbol_to_trade}...")
+            buy_order_details = om.execute_order(
+                symbol=symbol_to_trade,
+                side="BUY",
+                entry_price_target=example_entry_target,
+                stop_loss_target_price=example_sl_target,
+                current_market_data=example_current_candle
+            )
+            if buy_order_details:
+                print(f"Conceptual BUY order sent, details: {buy_order_details}")
+            else:
+                print("Conceptual BUY order failed or was not sent.")
+
+            # 3. Get updated portfolio
+            om.get_portfolio_summary()
+
+            # Example: Conceptual Sell
+            # example_entry_target_sell = 1.09000
+            # example_sl_target_sell = 1.09500
+            # print(f"\nAttempting conceptual SELL order for {symbol_to_trade}...")
+            # sell_order_details = om.execute_order(symbol_to_trade,"SELL", example_entry_target_sell, example_sl_target_sell, example_current_candle)
+            # if sell_order_details: print(f"Conceptual SELL order sent: {sell_order_details}")
+            # else: print("Conceptual SELL order failed.")
+            # om.get_portfolio_summary()
+
+            mt5.shutdown()
+            print("\n(Conceptual Test) MT5 Shutdown in __main__ block.")
+        else:
+            print("\n(Conceptual Test) Failed to initialize MT5 in __main__ block. Cannot run live tests.")
+
+    print("\nOrderManager conceptual tests finished.")

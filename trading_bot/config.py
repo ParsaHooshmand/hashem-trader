@@ -38,4 +38,16 @@ RISK_PER_TRADE_PERCENT = 0.01  # Risk 1% of current cash equity per trade
 DEFAULT_RISK_REWARD_RATIO = 2.0  # Desired risk-reward ratio (e.g., 2.0 means TP is 2x risk distance from entry)
 MIN_STOP_LOSS_PERCENTAGE = 0.005 # Minimum 0.5% stop loss from entry price, as a fallback if candle-based SL is too tight or invalid
 
+# MetaTrader 5 Specific Settings
+MT5_TIMEFRAME = "M1"  # Default timeframe for MT5 data fetching (e.g., "M1", "M5", "H1", "D1")
+MT5_MAGIC_NUMBER = 234567  # Magic number for orders sent by this bot
+MT5_SLIPPAGE = 10      # Acceptable slippage in points for MT5 order execution
+# DATA_SOURCE = "simulated" # Or "mt5". TradingBot can use this to set its mode.
+                           # This can also be set/overridden by the Flask app's UI config.
+
+# Bot operational settings
+NUM_CANDLES_FOR_STRATEGY = 50 # Default number of candles to fetch for strategy analysis
+BOT_LOOP_INTERVAL_SECONDS = 60 # How often the bot's main loop runs (for live/MT5 mode)
+
+
 print("config.py loaded: All configuration variables are set.")

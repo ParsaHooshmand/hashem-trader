@@ -3,50 +3,29 @@ console.log("main.js loaded for trading_app");
 
 const API_BASE_URL = '';
 let priceChartInstance = null;
-let statusInterval = null; // For periodic status polling
+let statusInterval = null;
 
 // --- Helper function for API requests ---
 async function apiRequest(url, method = 'GET', body = null, showLoadingMessage = true) {
-    // For now, loading messages are handled by calling functions.
-    // This could be integrated here if a global loading spinner is used.
-    const options = {
-        method: method,
-        headers: {}
-    };
-    if (method === 'POST' || method === 'PUT') {
-        options.headers['Content-Type'] = 'application/json';
-    }
-    if (body) {
-        options.body = JSON.stringify(body);
-    }
+    const options = { method, headers: {} };
+    if (method === 'POST' || method === 'PUT') options.headers['Content-Type'] = 'application/json';
+    if (body) options.body = JSON.stringify(body);
 
     try {
         const response = await fetch(API_BASE_URL + url, options);
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({ message: response.statusText }));
-            let errorMessage = `خطای API با کد ${response.status}: `;
-            errorMessage += errorData.message || 'خطای ناشناخته. لطفاً کنسول را بررسی کنید.';
+            let errorMessage = `خطای API با کد ${response.status}: ${errorData.message || 'خطای ناشناخته.'}`;
             throw new Error(errorMessage);
         }
         const contentType = response.headers.get("content-type");
-        if (contentType && contentType.indexOf("application/json") !== -1) {
-            return await response.json();
-        } else {
-            // Handle non-JSON responses, e.g., if an endpoint returns simple text
-            // For this app, most API endpoints should return JSON.
-            const textData = await response.text();
-            // If textData is empty and status is 200-299, it might be a successful "No Content" like response
-            if (!textData && response.ok) return { status: 'success', message: 'عملیات با موفقیت انجام شد، پاسخی برای نمایش وجود ندارد.'};
-            return { status: 'success', message: textData }; // Or parse if expected non-JSON
-        }
+        if (contentType && contentType.includes("application/json")) return await response.json();
+        const textData = await response.text();
+        if (!textData && response.ok) return { status: 'success', message: 'عملیات موفق، پاسخی برای نمایش نیست.'};
+        return { status: 'success', message: textData };
     } catch (error) {
         console.error('API Request Error:', error);
-        // Ensure the error is an actual Error object with a message property for consistency
-        if (error instanceof Error) {
-            throw error;
-        } else {
-            throw new Error(String(error));
-        }
+        throw error instanceof Error ? error : new Error(String(error));
     }
 }
 
@@ -57,27 +36,17 @@ function showBotControlMessage(message, isError = false) {
         msgElement.textContent = message;
         msgElement.className = `mt-2 alert ${isError ? 'alert-danger' : 'alert-success'}`;
         setTimeout(() => { msgElement.textContent = ''; msgElement.className = 'mt-2'; }, 5000);
-    } else { // Fallback if dedicated element not found
-        alert((isError ? "خطا: " : "موفق: ") + message);
-    }
+    } else { alert((isError ? "خطا: " : "موفق: ") + message); }
 }
 
 function showConfigMessage(message, isError = false, isLoading = false) {
     const statusMessageElement = document.getElementById('configStatusMessage');
     if (statusMessageElement) {
-        let alertClass = 'alert-info'; // For loading
-        if (!isLoading) {
-            alertClass = isError ? 'alert-danger' : 'alert-success';
-        }
+        let alertClass = isLoading ? 'alert-info' : (isError ? 'alert-danger' : 'alert-success');
         statusMessageElement.innerHTML = `<div class="alert ${alertClass}" role="alert">${message}</div>`;
-        if (!isLoading && !isError) { // Auto-dismiss for success messages
-            setTimeout(() => {
-                if (statusMessageElement) statusMessageElement.innerHTML = '';
-            }, 5000);
-        }
+        if (!isLoading && !isError) setTimeout(() => { if (statusMessageElement) statusMessageElement.innerHTML = ''; }, 5000);
     }
 }
-
 
 // --- Dashboard Specific Functions ---
 async function fetchBotStatus() {
@@ -86,179 +55,176 @@ async function fetchBotStatus() {
     const openPositionsArea = document.getElementById('openPositionsArea');
     const startButton = document.getElementById('startButton');
     const stopButton = document.getElementById('stopButton');
+    const mt5StatusElement = document.getElementById('mt5ConnectionStatusText'); // Assuming new element for MT5 status
 
     if (!statusTextElement) return;
 
     try {
-        const data = await apiRequest('/api/status', 'GET', null, false); // No loading msg for polling
-        if (data.bot_status === 'running') {
+        const data = await apiRequest('/api/status', 'GET', null, false);
+        const botStatus = data.bot_status || 'unknown';
+        if (botStatus === 'running') {
             statusTextElement.textContent = 'وضعیت ربات: در حال اجرا';
             statusTextElement.className = 'status-text text-success';
             if(startButton) startButton.disabled = true;
             if(stopButton) stopButton.disabled = false;
-        } else { // 'stopped' or any other status
+        } else {
             statusTextElement.textContent = 'وضعیت ربات: متوقف شده';
             statusTextElement.className = 'status-text text-danger';
             if(startButton) startButton.disabled = false;
             if(stopButton) stopButton.disabled = true;
         }
 
+        if (data.mt5_connection_status) {
+            let mt5Msg = `وضعیت اتصال MT5: متصل (${data.mt5_account?.login || 'ناشناخته'})`;
+            if(mt5StatusElement) mt5StatusElement.textContent = mt5Msg; else console.log(mt5Msg);
+        } else {
+            let mt5Msg = 'وضعیت اتصال MT5: قطع';
+            if(mt5StatusElement) mt5StatusElement.textContent = mt5Msg; else console.log(mt5Msg);
+        }
+
         if (data.portfolio && data.portfolio.cash !== undefined) {
-            cashBalanceElement.textContent = `سرمایه نقدی: ${parseFloat(data.portfolio.cash).toLocaleString('fa-IR', { style: 'currency', currency: 'USD' })}`;
-        } else {
-            cashBalanceElement.textContent = 'سرمایه نقدی: -';
-        }
+            cashBalanceElement.textContent = `سرمایه نقدی: ${formatPrice(data.portfolio.cash, data.portfolio.currency)}`;
+        } else { cashBalanceElement.textContent = 'سرمایه نقدی: -'; }
 
-        if (data.portfolio && data.portfolio.positions && Object.keys(data.portfolio.positions).length > 0) {
-            let positionsHTML = '<ul class="list-group">';
-            let hasMeaningfulPositions = false;
-            for (const [symbol, qty] of Object.entries(data.portfolio.positions)) {
-                 if (parseFloat(qty) > 1e-9) {
-                    hasMeaningfulPositions = true;
-                    positionsHTML += `<li class="list-group-item d-flex justify-content-between align-items-center">${symbol}: ${parseFloat(qty).toLocaleString('fa-IR', {minimumFractionDigits: 2, maximumFractionDigits: 8})}</li>`;
-                 }
-            }
-            positionsHTML += '</ul>';
-            openPositionsArea.innerHTML = hasMeaningfulPositions ? positionsHTML : '<p>بدون پوزیشن باز.</p>';
-        } else if (data.portfolio) {
-            openPositionsArea.innerHTML = '<p>بدون پوزیشن باز.</p>';
-        } else {
-             openPositionsArea.innerHTML = '<p>اطلاعات پوزیشن در دسترس نیست.</p>';
-        }
-
+        updatePositionsDisplay(data.portfolio, openPositionsArea);
         fetchTradeHistory();
 
     } catch (error) {
         statusTextElement.textContent = 'وضعیت ربات: خطا در دریافت وضعیت';
         statusTextElement.className = 'status-text text-warning';
         cashBalanceElement.textContent = 'سرمایه نقدی: -';
-        openPositionsArea.innerHTML = `<p class="text-danger">خطا در بارگذاری پوزیشن‌ها: ${error.message}</p>`;
-        if(startButton) startButton.disabled = false; // Enable start if status unknown
+        if(openPositionsArea) openPositionsArea.innerHTML = `<p class="text-danger">خطا در بارگذاری پوزیشن‌ها: ${error.message}</p>`;
+        if(startButton) startButton.disabled = false;
         if(stopButton) stopButton.disabled = true;
+        if(mt5StatusElement) mt5StatusElement.textContent = 'وضعیت اتصال MT5: بررسی ناموفق';
         console.error('Failed to fetch bot status:', error);
     }
 }
 
-async function startBot() {
+function updatePositionsDisplay(portfolio, areaElement) {
+    if (!areaElement) return;
+    if (portfolio && portfolio.positions && portfolio.positions.length > 0) { // MT5 positions are a list
+        let positionsHTML = '<ul class="list-group">';
+        portfolio.positions.forEach(pos => {
+            positionsHTML += `<li class="list-group-item d-flex justify-content-between align-items-center">
+                ${pos.symbol}: ${formatQuantity(pos.volume)} (${pos.type === 0 ? 'خرید' : 'فروش'}) @ ${formatPrice(pos.price_open)} | سود: ${formatPrice(pos.profit, portfolio.currency)}
+            </li>`;
+        });
+        positionsHTML += '</ul>';
+        areaElement.innerHTML = positionsHTML;
+    } else if (portfolio && portfolio.open_trades_cache && Object.keys(portfolio.open_trades_cache).length > 0) { // Simulated positions are dict
+        let positionsHTML = '<ul class="list-group">';
+        let hasMeaningfulPositions = false;
+        for (const [symbol, qty] of Object.entries(portfolio.open_trades_cache)) { // Assuming this is the structure for simulated
+             if (parseFloat(qty) > 1e-9) {
+                hasMeaningfulPositions = true;
+                positionsHTML += `<li class="list-group-item d-flex justify-content-between align-items-center">${symbol}: ${formatQuantity(qty)}</li>`;
+             }
+        }
+        positionsHTML += '</ul>';
+        areaElement.innerHTML = hasMeaningfulPositions ? positionsHTML : '<p>بدون پوزیشن باز.</p>';
+    }
+     else {
+        areaElement.innerHTML = '<p>بدون پوزیشن باز.</p>';
+    }
+}
+
+
+async function startBot() { /* ... (same as before, ensure showBotControlMessage is used) ... */
     const startButton = document.getElementById('startButton');
-    const stopButton = document.getElementById('stopButton');
     if(startButton) startButton.disabled = true;
     showBotControlMessage('درحال تلاش برای شروع ربات...', false);
-
     try {
         const response = await apiRequest('/api/start', 'POST');
         showBotControlMessage(response.message || 'ربات با موفقیت شروع به کار کرد.', false);
         setTimeout(fetchBotStatus, 500);
     } catch (error) {
         showBotControlMessage(error.message || 'خطا در شروع ربات.', true);
-        if(startButton) startButton.disabled = false; // Re-enable on error
-        // fetchBotStatus(); // Refresh status to show it's likely still stopped
-    } finally {
-        // Final state of buttons will be set by fetchBotStatus
+        if(startButton) startButton.disabled = false;
     }
 }
-
-async function stopBot() {
-    const startButton = document.getElementById('startButton');
+async function stopBot() { /* ... (same as before, ensure showBotControlMessage is used) ... */
     const stopButton = document.getElementById('stopButton');
     if(stopButton) stopButton.disabled = true;
     showBotControlMessage('درحال تلاش برای توقف ربات...', false);
-
     try {
         const response = await apiRequest('/api/stop', 'POST');
         showBotControlMessage(response.message || 'ربات با موفقیت متوقف شد.', false);
         setTimeout(fetchBotStatus, 500);
     } catch (error) {
         showBotControlMessage(error.message || 'خطا در توقف ربات.', true);
-        if(stopButton) stopButton.disabled = false; // Re-enable on error
-        // fetchBotStatus();
-    } finally {
-        // Final state of buttons will be set by fetchBotStatus
+        if(stopButton) stopButton.disabled = false;
     }
 }
 
-function formatPrice(price) {
+function formatPrice(price, currency = 'USD') {
     if (price === null || price === undefined || isNaN(parseFloat(price))) return '-';
-    return parseFloat(price).toLocaleString('fa-IR', { minimumFractionDigits: 2, maximumFractionDigits: (parseFloat(price) < 1 ? 8 : 2) });
+    // Basic currency symbol handling, can be expanded
+    let options = { minimumFractionDigits: 2, maximumFractionDigits: (parseFloat(price) < 1 ? 8 : 2) };
+    if (currency && currency !== "USD") { // Only add style if not default USD for simplicity
+        options.style = 'currency';
+        options.currency = currency;
+    }
+    return parseFloat(price).toLocaleString('fa-IR', options) + (currency === "USD" && options.style !== 'currency' ? ' $' : '');
 }
-
-function formatQuantity(quantity) {
+function formatQuantity(quantity) { /* ... (same as before) ... */
     if (quantity === null || quantity === undefined || isNaN(parseFloat(quantity))) return '-';
     return parseFloat(quantity).toLocaleString('fa-IR', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
 }
-
-function translateSide(side) {
+function translateSide(side) { /* ... (same as before) ... */
     if (!side) return '-';
-    if (side.toLowerCase() === 'buy') return 'خرید';
-    if (side.toLowerCase() === 'sell') return 'فروش';
+    if (side.toLowerCase() === 'buy' || side === 0) return 'خرید'; // MT5 type 0 is buy
+    if (side.toLowerCase() === 'sell' || side === 1) return 'فروش'; // MT5 type 1 is sell
     return side;
 }
-
-function translateStatus(status) {
+function translateStatus(status) { /* ... (same as before) ... */
     if (!status) return '-';
-    const statusMap = {
-        'OPEN': 'باز',
-        'CLOSED_SL': 'بسته (حد ضرر)',
-        'CLOSED_TP': 'بسته (حد سود)',
-        'FILLED': 'انجام شده'
-    };
-    return statusMap[status.toUpperCase()] || status;
+    const statusMap = { 'OPEN': 'باز', 'CLOSED_SL': 'بسته (حد ضرر)', 'CLOSED_TP': 'بسته (حد سود)', 'FILLED': 'انجام شده', 'CLOSED_EXTERNALLY': 'بسته (خارجی)' };
+    return statusMap[String(status).toUpperCase()] || status;
 }
 
-async function fetchTradeHistory() {
+async function fetchTradeHistory() { /* ... (same as before, ensure P&L calculation is robust for MT5 trades if profit field is used) ... */
     const openTradesTableBody = document.querySelector('#openTradesTable tbody');
     const closedTradesTableBody = document.querySelector('#closedTradesTable tbody');
-    const noTradesMessageElement = document.getElementById('noTradesMessage'); // Assuming this exists
-
     if (!openTradesTableBody || !closedTradesTableBody) return;
 
     try {
-        const data = await apiRequest('/api/trades', 'GET', null, false); // No loading message for polling
-
+        const data = await apiRequest('/api/trades', 'GET', null, false);
         openTradesTableBody.innerHTML = '';
         if (data.open_trades && data.open_trades.length > 0) {
             data.open_trades.forEach(trade => {
                 const row = openTradesTableBody.insertRow();
                 row.insertCell().textContent = trade.symbol || '-';
-                row.insertCell().textContent = translateSide(trade.side);
-                row.insertCell().textContent = formatQuantity(trade.quantity);
-                row.insertCell().textContent = formatPrice(trade.entry_price);
-                row.insertCell().textContent = formatPrice(trade.stop_loss_price);
-                row.insertCell().textContent = formatPrice(trade.take_profit_price);
-                row.insertCell().textContent = translateStatus(trade.status);
+                row.insertCell().textContent = translateSide(trade.side !== undefined ? trade.side : trade.type); // trade.type for MT5 positions
+                row.insertCell().textContent = formatQuantity(trade.quantity !== undefined ? trade.quantity : trade.volume); // trade.volume for MT5
+                row.insertCell().textContent = formatPrice(trade.entry_price !== undefined ? trade.entry_price : trade.price_open); // trade.price_open for MT5
+                row.insertCell().textContent = formatPrice(trade.stop_loss_price !== undefined ? trade.stop_loss_price : trade.sl); // trade.sl for MT5
+                row.insertCell().textContent = formatPrice(trade.take_profit_price !== undefined ? trade.take_profit_price : trade.tp); // trade.tp for MT5
+                row.insertCell().textContent = translateStatus(trade.status || 'باز'); // MT5 positions are implicitly open
             });
-        } else {
-            openTradesTableBody.innerHTML = '<tr><td colspan="7" class="text-center">هیچ معامله بازی وجود ندارد.</td></tr>';
-        }
+        } else { openTradesTableBody.innerHTML = '<tr><td colspan="7" class="text-center">هیچ معامله بازی وجود ندارد.</td></tr>'; }
 
         closedTradesTableBody.innerHTML = '';
         if (data.closed_trades && data.closed_trades.length > 0) {
             data.closed_trades.forEach(trade => {
                 const row = closedTradesTableBody.insertRow();
-                let pnl = 0;
-                if (trade.entry_price && trade.exit_price && trade.quantity) {
-                    if (trade.side.toLowerCase() === 'buy') {
+                let pnl = trade.profit; // Use profit field if available (e.g. from MT5 history/OrderManager log)
+                if (pnl === undefined && trade.entry_price && trade.exit_price && trade.quantity) {
+                    if (String(trade.side).toLowerCase() === 'buy' || trade.type === 0) {
                         pnl = (trade.exit_price - trade.entry_price) * trade.quantity;
-                    } else if (trade.side.toLowerCase() === 'sell') {
+                    } else if (String(trade.side).toLowerCase() === 'sell' || trade.type === 1) {
                         pnl = (trade.entry_price - trade.exit_price) * trade.quantity;
                     }
                 }
                 row.insertCell().textContent = trade.symbol || '-';
-                row.insertCell().textContent = translateSide(trade.side);
-                row.insertCell().textContent = formatQuantity(trade.quantity);
-                row.insertCell().textContent = formatPrice(trade.entry_price);
+                row.insertCell().textContent = translateSide(trade.side !== undefined ? trade.side : trade.type);
+                row.insertCell().textContent = formatQuantity(trade.quantity !== undefined ? trade.quantity : trade.volume);
+                row.insertCell().textContent = formatPrice(trade.entry_price !== undefined ? trade.entry_price : trade.price_open);
                 row.insertCell().textContent = formatPrice(trade.exit_price);
-                row.insertCell().textContent = formatPrice(pnl) + (pnl >= 0 ? ' ✅' : ' 🔻');
-                row.insertCell().textContent = translateStatus(trade.status);
+                row.insertCell().textContent = formatPrice(pnl) + (pnl === undefined ? '' : (pnl >= 0 ? ' ✅' : ' 🔻'));
+                row.insertCell().textContent = translateStatus(trade.status || 'بسته شده');
             });
-        } else {
-            closedTradesTableBody.innerHTML = '<tr><td colspan="7" class="text-center">هیچ معامله بسته شده‌ای وجود ندارد.</td></tr>';
-        }
-
-        if (noTradesMessageElement) { // This was an older way, tables now show their own messages
-            noTradesMessageElement.style.display = 'none';
-        }
-
+        } else { closedTradesTableBody.innerHTML = '<tr><td colspan="7" class="text-center">هیچ معامله بسته شده‌ای وجود ندارد.</td></tr>'; }
     } catch (error) {
         console.error('Failed to fetch trade history:', error);
         if (openTradesTableBody) openTradesTableBody.innerHTML = `<tr><td colspan="7" class="text-danger text-center">خطا در بارگذاری معاملات باز: ${error.message}</td></tr>`;
@@ -267,166 +233,178 @@ async function fetchTradeHistory() {
 }
 
 // --- Charting Functions ---
-async function fetchHistoricalData(symbol = 'default') {
+async function fetchHistoricalData() {
     const chartContainer = document.getElementById('chartContainer');
     if (!chartContainer) return;
-    chartContainer.innerHTML = '<p>در حال بارگذاری داده‌های نمودار...</p>';
+
+    // Get parameters from current config (could be UI elements or a global JS config object)
+    // For simplicity, using values that would be loaded by loadConfig into form fields
+    // This assumes loadConfig has been called or these fields are pre-filled/have defaults.
+    const dataSource = document.getElementById('configDataSource')?.value || current_bot_config_dict.DATA_SOURCE || 'simulated';
+    let symbol = (document.getElementById('configSymbols')?.value || current_bot_config_dict.SIMULATED_SYMBOLS[0] || 'EURUSD').split(',')[0].trim(); // Take first symbol for chart
+    const timeframe = document.getElementById('configMt5Timeframe')?.value || current_bot_config_dict.MT5_TIMEFRAME || 'M1';
+    const count = document.getElementById('configNumCandles')?.value || current_bot_config_dict.NUM_CANDLES_FOR_STRATEGY || 100;
+
+    chartContainer.innerHTML = `<p>در حال بارگذاری داده‌های نمودار برای ${symbol} (${dataSource})...</p>`;
     try {
-        const response = await apiRequest(`/api/historical_data?symbol=${symbol}`);
+        const apiUrl = `/api/historical_data?source=${dataSource}&symbol=${symbol}&timeframe=${timeframe}&count=${count}`;
+        const response = await apiRequest(apiUrl);
         if (response.labels && response.data_points) {
             if (response.labels.length === 0) {
                  chartContainer.innerHTML = '<p class="text-warning">داده‌ای برای نمایش در نمودار یافت نشد.</p>';
                  return;
             }
-            renderPriceChart(response.labels, response.data_points);
+            renderPriceChart(response.labels, response.data_points, symbol);
         } else {
-            console.error('Historical data response is not in expected format:', response);
             chartContainer.innerHTML = `<p class="text-danger">خطا در فرمت داده‌های نمودار: ${response.error || 'فرمت ناشناخته'}</p>`;
         }
     } catch (error) {
-        console.error('Failed to fetch historical data for chart:', error);
         chartContainer.innerHTML = `<p class="text-danger">خطا در بارگذاری داده‌های نمودار: ${error.message}</p>`;
     }
 }
 
-function renderPriceChart(labels, dataPoints) {
+function renderPriceChart(labels, dataPoints, symbol) { /* ... (Add symbol to dataset label) ... */
     const canvas = document.getElementById('priceChartCanvas');
-    if (!canvas) {
-        console.error('Price chart canvas not found!');
-        return;
-    }
-    // If chart container was showing loading/error, clear it for canvas
+    if (!canvas) { console.error('Price chart canvas not found!'); return; }
     const chartContainer = document.getElementById('chartContainer');
     if (chartContainer && chartContainer.firstChild.nodeName !== 'CANVAS') {
-        chartContainer.innerHTML = ''; // Clear placeholder text
-        chartContainer.appendChild(canvas); // Re-add canvas if it was removed
+        chartContainer.innerHTML = ''; chartContainer.appendChild(canvas);
     }
-
-
-    if (priceChartInstance) {
-        priceChartInstance.destroy();
-    }
-
+    if (priceChartInstance) priceChartInstance.destroy();
     priceChartInstance = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: {
             labels: labels,
             datasets: [{
-                label: 'قیمت بسته شدن',
+                label: `قیمت بسته شدن ${symbol}`,
                 data: dataPoints,
-                borderColor: 'rgb(75, 192, 192)',
-                backgroundColor: 'rgba(75, 192, 192, 0.2)',
-                tension: 0.1,
-                fill: true,
+                borderColor: 'rgb(75, 192, 192)', backgroundColor: 'rgba(75, 192, 192, 0.2)',
+                tension: 0.1, fill: true,
             }]
         },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-                x: { title: { display: true, text: 'زمان' }, ticks: { autoSkip: true, maxTicksLimit: 15 } },
-                y: { title: { display: true, text: 'قیمت' } }
-            },
-            plugins: {
-                legend: { display: true, position: 'top' },
-                title: { display: true, text: 'نمودار قیمت تاریخی' }
-            }
+        options: { /* ... (same as before) ... */
+            responsive: true, maintainAspectRatio: false,
+            scales: { x: { title: { display: true, text: 'زمان' }, ticks: { autoSkip: true, maxTicksLimit: 20 } }, y: { title: { display: true, text: 'قیمت' } } }, // Increased maxTicksLimit
+            plugins: { legend: { display: true, position: 'top' }, title: { display: true, text: `نمودار قیمت تاریخی برای ${symbol}` } }
         }
     });
 }
 
 // --- Configuration Page Specific Functions ---
+let current_bot_config_dict = {}; // Store config fetched by loadConfig to pass to fetchHistoricalData for chart
+
 async function loadConfig() {
     const configForm = document.getElementById('configForm');
     if (!configForm) return;
     const saveButton = document.getElementById('saveConfigButton');
+    const mt5SpecificConfigDiv = document.getElementById('mt5SpecificConfig');
 
-    showConfigMessage('در حال بارگذاری تنظیمات فعلی...', true, true); // isLoading = true
+    showConfigMessage('در حال بارگذاری تنظیمات فعلی...', false, true);
     if(saveButton) saveButton.disabled = true;
 
     try {
         const config = await apiRequest('/api/config');
+        current_bot_config_dict = config; // Store globally for chart params
+
+        document.getElementById('configDataSource').value = config.DATA_SOURCE || 'simulated';
+        document.getElementById('configAppRequestedDataMode').value = config.APP_REQUESTED_DATA_MODE || 'heikin_ashi';
         document.getElementById('configSymbols').value = Array.isArray(config.SIMULATED_SYMBOLS) ? config.SIMULATED_SYMBOLS.join(',') : (config.SIMULATED_SYMBOLS || '');
         document.getElementById('configInitialCapital').value = config.INITIAL_CAPITAL !== undefined ? config.INITIAL_CAPITAL : '';
         document.getElementById('configRiskPercent').value = config.RISK_PER_TRADE_PERCENT !== undefined ? config.RISK_PER_TRADE_PERCENT : '';
         document.getElementById('configRiskRewardRatio').value = config.DEFAULT_RISK_REWARD_RATIO !== undefined ? config.DEFAULT_RISK_REWARD_RATIO : '';
         document.getElementById('configMinStopLossPercent').value = config.MIN_STOP_LOSS_PERCENTAGE !== undefined ? config.MIN_STOP_LOSS_PERCENTAGE : '';
-        document.getElementById('configAppRequestedDataMode').value = config.APP_REQUESTED_DATA_MODE || 'heikin_ashi';
+        document.getElementById('configNumCandles').value = config.NUM_CANDLES_FOR_STRATEGY !== undefined ? config.NUM_CANDLES_FOR_STRATEGY : 50;
         document.getElementById('configLogLevel').value = config.LOG_LEVEL || 'INFO';
-        showConfigMessage('تنظیمات با موفقیت بارگذاری شد.', false, false); // Success, not loading
+        document.getElementById('configBotLoopInterval').value = config.BOT_LOOP_INTERVAL_SECONDS !== undefined ? config.BOT_LOOP_INTERVAL_SECONDS : 60;
+
+        // MT5 specific fields
+        document.getElementById('configMt5Timeframe').value = config.MT5_TIMEFRAME || 'M1';
+        document.getElementById('configMt5MagicNumber').value = config.MT5_MAGIC_NUMBER !== undefined ? config.MT5_MAGIC_NUMBER : '';
+        document.getElementById('configMt5Slippage').value = config.MT5_SLIPPAGE !== undefined ? config.MT5_SLIPPAGE : '';
+
+        toggleMt5Fields(); // Show/hide MT5 fields based on loaded DATA_SOURCE
+        showConfigMessage('تنظیمات با موفقیت بارگذاری شد.', false, false);
     } catch (error) {
-        showConfigMessage(`خطا در بارگذاری تنظیمات: ${error.message}`, true, false); // isError=true, not loading
+        showConfigMessage(`خطا در بارگذاری تنظیمات: ${error.message}`, true, false);
     } finally {
         if(saveButton) saveButton.disabled = false;
     }
 }
 
-async function saveConfig(event) {
+async function saveConfig(event) { /* ... (Ensure it reads new fields: DATA_SOURCE, MT5_TIMEFRAME, MT5_MAGIC_NUMBER, MT5_SLIPPAGE, BOT_LOOP_INTERVAL_SECONDS) ... */
     event.preventDefault();
     const saveButton = document.getElementById('saveConfigButton');
-    showConfigMessage('در حال ذخیره تنظیمات...', true, true); // isLoading = true
+    showConfigMessage('در حال ذخیره تنظیمات...', false, true);
     if(saveButton) saveButton.disabled = true;
 
     const formData = new FormData(event.target);
     const configData = {};
     formData.forEach((value, key) => {
-        const numFields = ['INITIAL_CAPITAL', 'RISK_PER_TRADE_PERCENT', 'DEFAULT_RISK_REWARD_RATIO', 'MIN_STOP_LOSS_PERCENTAGE'];
-        if (numFields.includes(key)) {
-            configData[key] = value === '' ? null : parseFloat(value); // Allow empty to be null or handle in backend
-        } else if (key === 'SIMULATED_SYMBOLS') {
-            configData[key] = value.split(',').map(s => s.trim()).filter(s => s);
-        }
-        else {
-            configData[key] = value;
-        }
+        const floatFields = ['RISK_PER_TRADE_PERCENT', 'DEFAULT_RISK_REWARD_RATIO', 'MIN_STOP_LOSS_PERCENTAGE', 'INITIAL_CAPITAL'];
+        const intFields = ['NUM_CANDLES_FOR_STRATEGY', 'MT5_MAGIC_NUMBER', 'MT5_SLIPPAGE', 'BOT_LOOP_INTERVAL_SECONDS'];
+
+        if (floatFields.includes(key)) configData[key] = value === '' ? null : parseFloat(value);
+        else if (intFields.includes(key)) configData[key] = value === '' ? null : parseInt(value, 10);
+        else if (key === 'SIMULATED_SYMBOLS') configData[key] = value.split(',').map(s => s.trim()).filter(s => s);
+        else configData[key] = value;
     });
 
     try {
         const response = await apiRequest('/api/config', 'POST', configData);
-        showConfigMessage(response.message || 'تنظیمات با موفقیت ذخیره شد.', false, false); // Success
+        showConfigMessage(response.message || 'تنظیمات با موفقیت ذخیره شد.', false, false);
+        current_bot_config_dict = { ...current_bot_config_dict, ...configData }; // Update global JS config
     } catch (error) {
-        showConfigMessage(error.message || 'خطا در ذخیره تنظیمات.', true, false); // Error
+        showConfigMessage(error.message || 'خطا در ذخیره تنظیمات.', true, false);
     } finally {
         if(saveButton) saveButton.disabled = false;
     }
 }
 
+function toggleMt5Fields() {
+    const dataSourceSelect = document.getElementById('configDataSource');
+    const mt5ConfigDiv = document.getElementById('mt5SpecificConfig');
+    if (dataSourceSelect && mt5ConfigDiv) {
+        mt5ConfigDiv.style.display = dataSourceSelect.value === 'mt5' ? 'block' : 'none';
+    }
+}
+
 // --- Event Listeners ---
 document.addEventListener('DOMContentLoaded', function() {
-    // Dashboard page
     const startButton = document.getElementById('startButton');
     const stopButton = document.getElementById('stopButton');
     const priceChartCanvas = document.getElementById('priceChartCanvas');
     const refreshDataButton = document.getElementById('refreshDataButton');
-
+    const configForm = document.getElementById('configForm');
+    const dataSourceSelect = document.getElementById('configDataSource');
 
     if (startButton && stopButton) {
         startButton.addEventListener('click', startBot);
         stopButton.addEventListener('click', stopBot);
         fetchBotStatus();
-        if (statusInterval) clearInterval(statusInterval); // Clear existing interval if any
-        statusInterval = setInterval(fetchBotStatus, 10000); // Poll every 10 seconds
+        if (statusInterval) clearInterval(statusInterval);
+        statusInterval = setInterval(fetchBotStatus, 10000);
         if (refreshDataButton) {
             refreshDataButton.addEventListener('click', () => {
-                fetchBotStatus(); // This already calls fetchTradeHistory
+                fetchBotStatus();
                 if (priceChartCanvas) fetchHistoricalData();
             });
         }
     }
-    if (priceChartCanvas && !startButton) { // Ensure chart loads even if start/stop buttons aren't on a sub-page
+    if (priceChartCanvas && !startButton) { // If chart is on a page without controls
         fetchHistoricalData();
     }
 
-
-    // Config page
-    const configForm = document.getElementById('configForm');
     if (configForm) {
-        loadConfig();
+        loadConfig().then(() => { // Ensure config is loaded before attaching change listener
+             if (dataSourceSelect) {
+                dataSourceSelect.addEventListener('change', toggleMt5Fields);
+                toggleMt5Fields(); // Initial call based on loaded value
+            }
+        });
         configForm.addEventListener('submit', saveConfig);
     }
 });
 
-// Clear interval when user navigates away (for traditional navigation)
 window.addEventListener('beforeunload', () => {
     if (statusInterval) clearInterval(statusInterval);
 });
